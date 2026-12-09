@@ -357,6 +357,10 @@ fn a_bypassing_preset_keeps_skipping_permissions_in_whatever_mode_it_resumes() {
 }
 
 fn launched_with_rules(home: &Home, allow: &[&str], deny: &[&str]) -> Value {
+    launched_and_warned(home, allow, deny).0
+}
+
+fn launched_and_warned(home: &Home, allow: &[&str], deny: &[&str]) -> (Value, Vec<String>) {
     let spec = LaunchSpec {
         preset: Preset {
             allow: strings(allow),
@@ -365,7 +369,18 @@ fn launched_with_rules(home: &Home, allow: &[&str], deny: &[&str]) -> Value {
         },
         ..spec()
     };
-    settings_and_rest(&home.agy().launch(&spec).args).0["permissions"].clone()
+    let agy = home.agy();
+    let permissions = settings_and_rest(&agy.launch(&spec).args).0["permissions"].clone();
+    (permissions, agy.launch_warnings(&spec))
+}
+
+fn names_each(warnings: &[String], rules: &[&str]) {
+    for rule in rules {
+        assert!(
+            warnings.iter().any(|warning| warning.contains(rule)),
+            "{rule} not in {warnings:?}"
+        );
+    }
 }
 
 #[test]
@@ -390,16 +405,38 @@ fn preset_command_rules_join_the_users_own_rules() {
 
 #[test]
 fn preset_rules_without_a_clean_agy_equivalent_are_dropped() {
-    let permissions = launched_with_rules(
+    let dropped = [
+        "Bash",
+        "Bash(npm test)",
+        "Read(./src/**)",
+        "WebFetch",
+        "Bash(:*)",
+    ];
+    let (permissions, warnings) = launched_and_warned(
         &Home::new(),
-        &[
-            "Bash",
-            "Bash(npm test)",
-            "Read(./src/**)",
-            "WebFetch",
-            "Bash(:*)",
-        ],
+        &dropped,
         &["Edit(/etc/**)", "Bash(git push:*)"],
     );
     assert_eq!(permissions, json!({"deny": ["command(git push)"]}));
+    names_each(&warnings, &dropped);
+    names_each(&warnings, &["Edit(/etc/**)"]);
+    assert!(
+        !warnings.iter().any(|warning| warning.contains("git push")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn preset_rules_that_cannot_join_misshapen_user_permissions_are_reported_dropped() {
+    for user in [
+        r#"{"permissions": ["command(ls)"]}"#,
+        r#"{"permissions": {"allow": "command(ls)", "deny": {"rm": true}}}"#,
+    ] {
+        let (_, warnings) = launched_and_warned(
+            &Home::with_settings(user),
+            &["Bash(git status:*)"],
+            &["Bash(git push:*)"],
+        );
+        names_each(&warnings, &["Bash(git status:*)", "Bash(git push:*)"]);
+    }
 }

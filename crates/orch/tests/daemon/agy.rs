@@ -12,10 +12,14 @@ const CONVERSATION: &str = "607966c7-e574-4c6a-8c08-47602ba08868";
 const FORKED: &str = "3f1d2b8e-9a4c-4e7b-b6d5-1c2e3f4a5b6c";
 
 fn agy_env() -> Env {
+    agy_env_with("")
+}
+
+fn agy_env_with(config: &str) -> Env {
     let env = Env::new();
     let orch = env!("CARGO_BIN_EXE_orch");
     env.write_config(&format!(
-        "{AGY}[defaults.agents.agy]\nbinary = {orch:?}\nargs = [\"fake-agent\", \"--\"]\n"
+        "{AGY}{config}[defaults.agents.agy]\nbinary = {orch:?}\nargs = [\"fake-agent\", \"--\"]\n"
     ));
     env
 }
@@ -258,6 +262,10 @@ fn pushing_from(worktree: &std::path::Path) -> String {
 }
 
 fn guard_answer_from_orch_hook(env: &Env, id: &orch_core::SessionId, payload: &str) -> String {
+    answer_from_orch_hook(env, id, payload.as_bytes())
+}
+
+fn answer_from_orch_hook(env: &Env, id: &orch_core::SessionId, payload: &[u8]) -> String {
     use std::io::Write;
     let mut child = env
         .orch()
@@ -267,12 +275,7 @@ fn guard_answer_from_orch_hook(env: &Env, id: &orch_core::SessionId, payload: &s
         .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
-    child
-        .stdin
-        .take()
-        .unwrap()
-        .write_all(payload.as_bytes())
-        .unwrap();
+    child.stdin.take().unwrap().write_all(payload).unwrap();
     let output = child.wait_with_output().unwrap();
     assert!(output.status.success());
     String::from_utf8(output.stdout).unwrap()
@@ -363,6 +366,40 @@ fn a_subagent_on_its_own_branch_is_refused_before_orch_is_asked() {
             .contains("share"),
         "{answer}"
     );
+}
+
+#[test]
+fn a_hook_call_orch_hook_cannot_read_is_denied() {
+    let env = Env::new();
+    let id = orch_core::SessionId("5f0c6a52-6a3e-4d3b-9d7e-0b1f8c1e2a90".into());
+    let answer = decision(&answer_from_orch_hook(&env, &id, &[0xff, 0xfe, b'{']));
+    assert_eq!(answer["decision"], "deny", "{answer}");
+}
+
+#[tokio::test]
+async fn the_daemon_log_names_each_preset_rule_agy_launches_without() {
+    let env = agy_env_with(
+        "[defaults.presets.careful]\nmode = \"default\"\ndeny = [\"Read(.env)\", \"Bash(git push:*)\"]\n",
+    );
+    signed_in(&env);
+    let log = env.path("daemon.log");
+    let mut command = env.daemon_command(std::time::Duration::from_secs(600));
+    command.stderr(std::fs::File::create(&log).unwrap());
+    let _daemon = env.spawn_daemon(&mut command).await;
+    let mut client = env.client().await;
+    let repo = env.repo("app");
+    let create = CreateSession {
+        preset: Some("careful".into()),
+        ..CreateSession::new(&repo, "Fix it")
+    };
+    let id = client.create(create).await;
+    client
+        .until(&id, "held", |view| view.holder_pid.is_some())
+        .await;
+
+    let logged = std::fs::read_to_string(&log).unwrap();
+    assert!(logged.contains("Read(.env)"), "{logged}");
+    assert!(!logged.contains("git push"), "{logged}");
 }
 
 fn real_agy() -> Option<(std::path::PathBuf, std::path::PathBuf)> {

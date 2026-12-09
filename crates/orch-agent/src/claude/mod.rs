@@ -17,9 +17,9 @@ use transcript::TranscriptTitles;
 use crate::profile::{Dirs, path_text};
 use crate::shell::quote;
 use crate::{
-    AgentAdapter, Argv, Capabilities, DraftRun, DraftSpec, GUARD_WAIT, GuardAnswer, LaunchSpec,
-    PayloadError, ProfileRender, Projection, SandboxNeeds, SubagentTranscripts, TitleWatch,
-    WorktreeRequest,
+    AgentAdapter, Argv, Capabilities, DraftRun, DraftSpec, GUARD_HOOK_TIMEOUT, GuardAnswer,
+    LaunchSpec, PayloadError, ProfileRender, Projection, SandboxNeeds, SubagentTranscripts,
+    TitleWatch, WorktreeRequest,
 };
 
 const GUARD_HOOK: HookEvent = HookEvent::PreToolUse;
@@ -85,7 +85,7 @@ impl ClaudeCode {
             .map(|event| {
                 let mut hook = json!({ "type": "command", "command": hook_command });
                 if event == GUARD_HOOK {
-                    hook["timeout"] = json!(GUARD_WAIT.as_secs());
+                    hook["timeout"] = json!(GUARD_HOOK_TIMEOUT.as_secs());
                 }
                 (event.name(), json!([{ "matcher": "*", "hooks": [hook] }]))
             })
@@ -165,7 +165,7 @@ impl AgentAdapter for ClaudeCode {
         conversation: &ConversationId,
         observed_mode: Option<PermissionMode>,
     ) -> Option<Argv> {
-        let mode = spec.preset.mode.and(observed_mode.or(spec.preset.mode));
+        let mode = spec.preset.resume_mode(observed_mode);
         Some(self.interactive(["--resume", conversation.as_str()], spec, mode))
     }
 

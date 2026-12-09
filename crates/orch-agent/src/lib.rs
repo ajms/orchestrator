@@ -21,7 +21,8 @@ pub use agent::{
 pub use agy::{AGY, Agy};
 pub use claude::{CLAUDE, ClaudeCode, mode_from_name, mode_name};
 pub use guard::{
-    GUARD_WAIT, GuardAnswer, GuardContext, GuardDecision, GuardHit, GuardKind, evaluate_guard,
+    GUARD_HOOK_TIMEOUT, GUARD_WAIT, GuardAnswer, GuardContext, GuardDecision, GuardHit, GuardKind,
+    evaluate_guard,
 };
 pub use pi::{PI, Pi, pi_session_dir_name};
 pub use preset::{INHERIT, Preset, PresetSelection, Presets, ReservedPresetName, UnknownPreset};

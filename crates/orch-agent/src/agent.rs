@@ -212,6 +212,10 @@ pub trait AgentAdapter {
         None
     }
 
+    fn launch_warnings(&self, _spec: &LaunchSpec) -> Vec<String> {
+        Vec::new()
+    }
+
     /// A reason to deny a guarded call outright, without asking the Daemon.
     fn guard_refusal(&self, _payload: &str) -> Option<String> {
         None

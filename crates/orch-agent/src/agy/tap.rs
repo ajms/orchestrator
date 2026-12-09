@@ -38,12 +38,12 @@ pub(super) fn map_tap(payload: &str) -> Result<Vec<AgentEvent>, PayloadError> {
         "idle" if !subagent_runs => Some(AgentEvent::TurnEnded),
         _ => None,
     };
-    let up = matches!(
+    let reports_mode = matches!(
         tap.agent_state.as_deref(),
         Some("idle" | "working" | "tool_use")
     );
     let mode = match tap.cycle_mode.as_deref() {
-        _ if !up => None,
+        _ if !reports_mode => None,
         None => Some(PermissionMode::Default),
         Some("accept-edits") => Some(PermissionMode::AcceptEdits),
         Some("plan") => Some(PermissionMode::Plan),

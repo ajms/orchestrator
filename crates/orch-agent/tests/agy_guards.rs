@@ -138,3 +138,117 @@ fn a_subagent_on_its_own_branch_is_refused_with_the_workspaces_to_use_instead() 
     assert_eq!(agy.guard_refusal(&fixture("invoke-subagent")), None);
     assert_eq!(agy.guard_refusal(&fixture("run-command")), None);
 }
+
+fn calling(tool: &str, args: Value) -> String {
+    let mut payload: Value = serde_json::from_str(&fixture("edit-file")).unwrap();
+    payload["toolCall"]["name"] = json!(tool);
+    payload["toolCall"]["args"] = args;
+    payload.to_string()
+}
+
+fn refused(payload: &str) -> String {
+    let agy = Agy::default();
+    assert!(agy.is_guard_payload(payload), "{payload}");
+    agy.guard_refusal(payload)
+        .unwrap_or_else(|| panic!("not refused: {payload}"))
+}
+
+#[test]
+fn a_write_is_guarded_whichever_argument_names_its_file() {
+    for key in ["Path", "TargetFile", "AbsolutePath", "File", "FilePath"] {
+        let payload = calling("write_to_file", json!({key: "/elsewhere/a.txt"}));
+        assert_eq!(Agy::default().guard_refusal(&payload), None, "{key}");
+        assert_eq!(
+            guard_check(&payload).map(|(tool, input, _)| (tool, input)),
+            Some(("Write".into(), json!({"file_path": "/elsewhere/a.txt"}))),
+            "{key}"
+        );
+    }
+}
+
+#[test]
+fn a_guarded_tool_whose_arguments_orch_cannot_read_is_denied_naming_the_tool() {
+    for (tool, args) in [
+        (
+            "replace_file_content",
+            json!({"Target": "a", "Replacement": "b"}),
+        ),
+        (
+            "write_to_file",
+            json!({"Path": "a.txt", "TargetFile": "/etc/passwd"}),
+        ),
+        ("run_command", json!({"Command": "git push origin main"})),
+        ("send_command_input", json!({"Keys": "git push\n"})),
+    ] {
+        let reason = refused(&calling(tool, args));
+        assert!(reason.contains(tool), "{tool}: {reason}");
+    }
+}
+
+#[test]
+fn typing_into_a_running_command_is_guarded_as_a_shell_command() {
+    let payload = calling(
+        "send_command_input",
+        json!({"CommandId": "c1", "Input": "git push origin main\n"}),
+    );
+    assert_eq!(Agy::default().guard_refusal(&payload), None);
+    assert_eq!(
+        guard_check(&payload).map(|(tool, input, _)| (tool, input)),
+        Some(("Bash".into(), json!({"command": "git push origin main\n"})))
+    );
+}
+
+#[test]
+fn every_subagent_tool_is_refused_a_branch_workspace() {
+    for (tool, args) in [
+        (
+            "define_subagent",
+            json!({"Name": "x", "Workspace": "branch"}),
+        ),
+        (
+            "manage_subagents",
+            json!({"Subagents": [{"Name": "x", "Workspace": "branch"}]}),
+        ),
+        (
+            "invoke_subagent",
+            json!({"Prompt": "p", "TypeName": "self"}),
+        ),
+        (
+            "invoke_subagent",
+            json!({"Prompt": "p", "Workspace": "Branch"}),
+        ),
+    ] {
+        let reason = refused(&calling(tool, args.clone()));
+        assert!(reason.contains("share"), "{tool} {args}: {reason}");
+    }
+    let agy = Agy::default();
+    let sharing = calling(
+        "define_subagent",
+        json!({"Name": "x", "Workspace": "share"}),
+    );
+    assert_eq!(agy.guard_refusal(&sharing), None);
+}
+
+#[test]
+fn tools_that_run_code_orch_cannot_see_are_denied_naming_the_tool() {
+    for tool in ["run_workflow", "schedule", "notebook_execution"] {
+        let reason = refused(&calling(tool, json!({"Name": "deploy"})));
+        assert!(reason.contains(tool), "{tool}: {reason}");
+    }
+}
+
+#[test]
+fn a_pre_tool_use_orch_cannot_read_is_denied() {
+    let mut no_call: Value = serde_json::from_str(&fixture("run-command")).unwrap();
+    no_call.as_object_mut().unwrap().remove("toolCall");
+    let mut unnamed: Value = serde_json::from_str(&fixture("run-command")).unwrap();
+    unnamed["toolCall"]["name"] = json!(7);
+    for payload in [
+        no_call.to_string(),
+        unnamed.to_string(),
+        "not json".into(),
+        String::new(),
+    ] {
+        assert!(refused(&payload).contains("orch"), "{payload}");
+    }
+}

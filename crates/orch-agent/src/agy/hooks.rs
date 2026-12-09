@@ -4,31 +4,32 @@ use orch_core::{AgentEvent, ConversationId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::GUARD_WAIT;
+use crate::GUARD_HOOK_TIMEOUT;
 use crate::failure::failure_kind;
 use crate::shell::quote;
 
 pub(super) const HOOKS_DIR: &str = ".orch-agy";
 const HOOKS_FILE: &str = ".agents/hooks.json";
 const QUESTION_TOOL: &str = "ask_question";
-const COMMAND_TOOL: &str = "run_command";
-const SUBAGENT_TOOL: &str = "invoke_subagent";
-const WRITE_TOOLS: [&str; 7] = [
-    "write_file",
-    "write_to_file",
-    "edit_file",
-    "replace_file_content",
-    "multi_replace_file_content",
-    "sed_file",
-    "notebook_edit",
+const INVOKE_SUBAGENT: &str = "invoke_subagent";
+const SHARED_WORKSPACES: [&str; 2] = ["share", "inherit"];
+const PATH_ARGS: [&str; 7] = [
+    "Path",
+    "TargetFile",
+    "AbsolutePath",
+    "File",
+    "FilePath",
+    "TargetPath",
+    "NotebookPath",
 ];
 const BRANCH_REFUSED: &str = "orch refuses subagents on their own branch: they would run outside \
      this Session's Worktree and its Guards. Invoke the subagent again with Workspace \"share\" \
      or \"inherit\".";
+const UNREADABLE: &str = "orch could not read this tool call from agy, so it cannot check it \
+     against this Session's Guards.";
 const TURN_EVENTS: [&str; 4] = ["SessionStart", "PreInvocation", "PostInvocation", "Stop"];
 const GUARD_EVENT: &str = "PreToolUse";
 const TOOL_EVENTS: [&str; 2] = [GUARD_EVENT, "PostToolUse"];
-const GUARD_TIMEOUT_MARGIN_SECS: u64 = 60;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,43 +82,139 @@ struct ToolCall {
     args: Value,
 }
 
-impl ToolCall {
-    fn guard_check(&self, cwd: Option<String>) -> Option<AgentEvent> {
-        let arg = |key: &str| self.args.get(key).and_then(Value::as_str);
-        let (tool, input) = match self.name.as_str() {
-            COMMAND_TOOL => ("Bash", json!({"command": arg("CommandLine")?})),
-            name if WRITE_TOOLS.contains(&name) => ("Write", json!({"file_path": arg("Path")?})),
-            _ => return None,
-        };
-        Some(AgentEvent::GuardCheck {
-            tool: tool.into(),
-            input_json: input.to_string(),
-            cwd,
-        })
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ToolClass {
+    Command(&'static str),
+    Write,
+    Subagent,
+    Opaque,
+    Other,
+}
 
-    fn guarded(&self) -> bool {
-        self.name == COMMAND_TOOL
-            || self.name == SUBAGENT_TOOL
-            || WRITE_TOOLS.contains(&self.name.as_str())
+fn tool_class(name: &str) -> ToolClass {
+    match name {
+        "run_command" => ToolClass::Command("CommandLine"),
+        "send_command_input" => ToolClass::Command("Input"),
+        "write_file"
+        | "write_to_file"
+        | "edit_file"
+        | "replace_file_content"
+        | "multi_replace_file_content"
+        | "sed_file"
+        | "notebook_edit" => ToolClass::Write,
+        INVOKE_SUBAGENT | "define_subagent" | "manage_subagents" => ToolClass::Subagent,
+        "run_workflow" | "schedule" | "notebook_execution" => ToolClass::Opaque,
+        _ => ToolClass::Other,
     }
 }
 
-fn pre_tool_call(payload: &str) -> Option<ToolCall> {
-    match serde_json::from_str::<Hook>(payload).ok()?.event {
-        Event::PreToolUse { tool_call } => Some(tool_call),
-        _ => None,
+#[derive(Debug, PartialEq)]
+enum Verdict {
+    Check { tool: &'static str, input: Value },
+    Refuse(String),
+    Unguarded,
+}
+
+impl ToolCall {
+    fn verdict(&self) -> Verdict {
+        if names_branch_workspace(&self.args) {
+            return Verdict::Refuse(BRANCH_REFUSED.into());
+        }
+        let arg = |key: &str| self.args.get(key).and_then(Value::as_str);
+        match tool_class(&self.name) {
+            ToolClass::Command(key) => match arg(key) {
+                Some(command) => Verdict::Check {
+                    tool: "Bash",
+                    input: json!({"command": command}),
+                },
+                None => Verdict::Refuse(unknown_shape(&self.name, &[key])),
+            },
+            ToolClass::Write => {
+                let mut paths: Vec<&str> = PATH_ARGS.iter().filter_map(|key| arg(key)).collect();
+                paths.dedup();
+                match paths[..] {
+                    [path] => Verdict::Check {
+                        tool: "Write",
+                        input: json!({"file_path": path}),
+                    },
+                    _ => Verdict::Refuse(unknown_shape(&self.name, &PATH_ARGS)),
+                }
+            }
+            ToolClass::Subagent
+                if self.name == INVOKE_SUBAGENT
+                    && !arg("Workspace").is_some_and(|ws| SHARED_WORKSPACES.contains(&ws)) =>
+            {
+                Verdict::Refuse(BRANCH_REFUSED.into())
+            }
+            ToolClass::Subagent | ToolClass::Other => Verdict::Unguarded,
+            ToolClass::Opaque => Verdict::Refuse(format!(
+                "orch refuses {}: it runs code orch cannot see, so this Session's Guards \
+                 cannot check it. Use run_command instead.",
+                self.name
+            )),
+        }
+    }
+
+    fn guard_check(&self, cwd: Option<String>) -> Option<AgentEvent> {
+        match self.verdict() {
+            Verdict::Check { tool, input } => Some(AgentEvent::GuardCheck {
+                tool: tool.into(),
+                input_json: input.to_string(),
+                cwd,
+            }),
+            _ => None,
+        }
+    }
+}
+
+fn names_branch_workspace(args: &Value) -> bool {
+    match args {
+        Value::Object(map) => map.iter().any(|(key, value)| {
+            (key == "Workspace"
+                && value
+                    .as_str()
+                    .is_some_and(|ws| ws.eq_ignore_ascii_case("branch")))
+                || names_branch_workspace(value)
+        }),
+        Value::Array(items) => items.iter().any(names_branch_workspace),
+        _ => false,
+    }
+}
+
+fn unknown_shape(tool: &str, keys: &[&str]) -> String {
+    format!(
+        "orch cannot check {tool} against this Session's Guards: it expects exactly one of \
+         the arguments {}.",
+        keys.join(", ")
+    )
+}
+
+fn guard_verdict(payload: &str) -> Verdict {
+    let Ok(hook) = serde_json::from_str::<Value>(payload) else {
+        return Verdict::Refuse(UNREADABLE.into());
+    };
+    if hook.get("hookEventName").and_then(Value::as_str) != Some(GUARD_EVENT) {
+        return Verdict::Unguarded;
+    }
+    match hook
+        .get("toolCall")
+        .cloned()
+        .map(serde_json::from_value::<ToolCall>)
+    {
+        Some(Ok(call)) => call.verdict(),
+        _ => Verdict::Refuse(UNREADABLE.into()),
     }
 }
 
 pub(super) fn is_guard_payload(payload: &str) -> bool {
-    pre_tool_call(payload).is_some_and(|call| call.guarded())
+    guard_verdict(payload) != Verdict::Unguarded
 }
 
 pub(super) fn guard_refusal(payload: &str) -> Option<String> {
-    let call = pre_tool_call(payload)?;
-    let branch = call.name == SUBAGENT_TOOL && call.args["Workspace"] == "branch";
-    branch.then(|| BRANCH_REFUSED.into())
+    match guard_verdict(payload) {
+        Verdict::Refuse(reason) => Some(reason),
+        _ => None,
+    }
 }
 
 pub(super) fn map_hook(payload: &str) -> Result<Vec<AgentEvent>, crate::PayloadError> {
@@ -183,7 +280,7 @@ pub(super) fn hooks_file(orch_program: &str, session: &str) -> Value {
     let per_tool = |event: &str| {
         let mut hooks = orch.clone();
         if event == GUARD_EVENT {
-            hooks[0]["timeout"] = json!(GUARD_WAIT.as_secs() + GUARD_TIMEOUT_MARGIN_SECS);
+            hooks[0]["timeout"] = json!(GUARD_HOOK_TIMEOUT.as_secs());
         }
         json!([{"matcher": "*", "hooks": hooks}])
     };

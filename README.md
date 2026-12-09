@@ -255,9 +255,16 @@ agy has fewer modes than Claude, so each Preset `mode` launches, resumes and res
 
 A mode you switch to with Shift+Tab is kept when the Session resumes, as with Claude, unless the Preset is `inherit`. Under `bypassPermissions` the resumed agy keeps skipping permissions in that mode.
 
-`allow` and `deny` join your own `permissions` from `~/.gemini/antigravity-cli/settings.json` for that run (nothing is written there). Only command-prefix rules have a clean agy equivalent: `Bash(git status:*)` becomes `command(git status)`. Every other rule (`Bash`, an exact `Bash(npm test)`, `Read(…)`, `Edit(…)`, `WebFetch`, …) is left out, and the Daemon's log names it. agy's own permission policy still decides what a rule does: on an account whose admin enforces review, `allow` rules don't stop commands from asking.
+`allow` and `deny` join your own `permissions` from `~/.gemini/antigravity-cli/settings.json` for that run (nothing is written there). Only command-prefix rules have a clean agy equivalent: `Bash(git status:*)` becomes `command(git status)`. Every other rule (`Bash`, an exact `Bash(npm test)`, `Read(…)`, `Edit(…)`, `WebFetch`, …) is left out, and the Daemon's log names it once per launch. So is every Preset rule when your own `permissions` (or its `allow`/`deny`) isn't the shape agy expects. agy's own permission policy still decides what a rule does: on an account whose admin enforces review, `allow` rules don't stop commands from asking.
 
-agy Sessions have the same Guards as Claude Sessions. A command or a file write that hits one asks you in `orch` first; if you allow it, agy's own permissions then apply as usual, and if you deny it, agy's model reads `tool call denied by pre-tool hook: <reason>`. When `orch` can't answer (the Daemon is stopped or doesn't answer in time), the call is denied. agy's subagents on their own git branch (`Workspace: "branch"`) are always refused, since they would run outside the Worktree and its Guards; the model is told to use `share` or `inherit`.
+agy Sessions have the same Guards as Claude Sessions. A command, a file write or input typed into a running command (`send_command_input`) that hits one asks you in `orch` first; if you allow it, agy's own permissions then apply as usual, and if you deny it, agy's model reads `tool call denied by pre-tool hook: <reason>`.
+
+agy's Guards fail closed, which is stricter than Claude's. When `orch` can't answer (the Daemon is stopped, or doesn't answer in time), the call is **denied**; a Claude Session instead falls back to Claude's own permission prompt. A guarded call `orch` can't read (an unknown argument shape, or a hook payload it can't parse) is denied too, with a reason naming the tool. `orch` also refuses outright:
+
+- subagents on their own git branch (`Workspace: "branch"`, or an `invoke_subagent` that names no `share` or `inherit` workspace), since they would run outside the Worktree and its Guards; the model is told to use `share` or `inherit`;
+- `run_workflow`, `schedule` and `notebook_execution`, which run code `orch` can't see to check.
+
+One gap `orch` can't close: if agy can't run `orch` at all (e.g. it was removed from `PATH` or its binary moved), agy treats the failed hook as no answer and falls back to its own permissions.
 
 ### Sandbox
 

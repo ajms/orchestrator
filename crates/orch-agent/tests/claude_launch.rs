@@ -1,4 +1,4 @@
-use orch_agent::{AgentAdapter, ClaudeCode, DraftSpec, LaunchSpec, Preset, Presets};
+use orch_agent::{AgentAdapter, ClaudeCode, DraftSpec, GUARD_WAIT, LaunchSpec, Preset, Presets};
 use orch_core::{ConversationId, PermissionMode, SessionId};
 use serde_json::Value;
 
@@ -87,7 +87,10 @@ fn guard_hook_waits_for_the_users_answer_instead_of_timing_out() {
     let timeout = settings["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"]
         .as_u64()
         .unwrap();
-    assert!(timeout >= 24 * 60 * 60, "timeout {timeout}s");
+    assert!(
+        timeout > GUARD_WAIT.as_secs(),
+        "Claude gives up on orch's Guard after {timeout}s, before orch does"
+    );
 }
 
 #[test]

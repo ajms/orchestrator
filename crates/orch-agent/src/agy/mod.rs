@@ -43,12 +43,13 @@ impl Default for Agy {
 }
 
 impl Agy {
-    fn interactive(&self, spec: &LaunchSpec, mode: Option<PermissionMode>, tail: &[&str]) -> Argv {
+    fn settings(&self, spec: &LaunchSpec) -> (serde_json::Value, Vec<String>) {
         let user = self.home.as_deref().and_then(settings::user_settings);
-        let (settings, dropped) = settings::launch_settings(spec, user.as_ref());
-        for rule in dropped {
-            eprintln!("orch: agy has no equivalent for the Preset rule {rule}; it is left out");
-        }
+        settings::launch_settings(spec, user.as_ref())
+    }
+
+    fn interactive(&self, spec: &LaunchSpec, mode: Option<PermissionMode>, tail: &[&str]) -> Argv {
+        let (settings, _) = self.settings(spec);
         let hooks_dir = spec.worktree.as_ref().map(|worktree| {
             [
                 "--add-dir".to_string(),
@@ -110,8 +111,12 @@ impl AgentAdapter for Agy {
         conversation: &ConversationId,
         observed_mode: Option<PermissionMode>,
     ) -> Option<Argv> {
-        let mode = spec.preset.mode.and(observed_mode.or(spec.preset.mode));
+        let mode = spec.preset.resume_mode(observed_mode);
         Some(self.interactive(spec, mode, &["--conversation", conversation.as_str()]))
+    }
+
+    fn launch_warnings(&self, spec: &LaunchSpec) -> Vec<String> {
+        self.settings(spec).1
     }
 
     fn map_hook(&self, payload: &str) -> Result<Vec<AgentEvent>, PayloadError> {

@@ -37,7 +37,7 @@ Derived, for cases the probe didn't capture:
 - `session-start-outside-worktree.json`, `pre-tool-use-outside-worktree.json`: an extra workspace sorts first, so agy runs there instead of the Worktree.
 - `invoke-subagent-branch.json`: `invoke-subagent.json` with `Workspace: "branch"`, which orch refuses. The probe ran one, but its payload wasn't kept.
 
-`agy_guards.rs` also renames the tool of `edit-file.json` to each other file-writing tool agy 1.5.26 advertises (`write_to_file`, `replace_file_content`, `multi_replace_file_content`, `sed_file`, `notebook_edit`). Only `write_file` and `edit_file` were seen in hooks, both with `Path`; the others' arguments are assumed to name the file `Path` too. Check them when a model that uses them is recorded.
+`agy_guards.rs` also renames the tool of `edit-file.json` to each other file-writing tool agy 1.5.26 advertises (`write_to_file`, `replace_file_content`, `multi_replace_file_content`, `sed_file`, `notebook_edit`). Only `write_file` and `edit_file` were seen in hooks, both with `Path`. orch reads a write's file from any of `Path`, `TargetFile`, `AbsolutePath`, `File`, `FilePath`, `TargetPath`, `NotebookPath`, and denies a write with none of them. `send_command_input` wasn't seen either; orch assumes its typed text is `Input` and denies it otherwise. Check both when a model that uses them is recorded.
 
 ## Permission rules
 
@@ -55,6 +55,12 @@ agy -p "run the shell command: git status" --output-format json \
 ```
 
 ## Re-recording
+
+Checklist after an agy update (each needs a real, signed-in agy, so none runs here):
+
+- agy still accepts the `PreToolUse` hook's `timeout` orch writes (`GUARD_HOOK_TIMEOUT`, 604860 s) and holds a hook that long: `cli.log` shows no parse error for `.orch-agy/.agents/hooks.json`, and a Guard prompt left open for a few minutes still gets its answer through.
+- The argument names of `write_to_file`, `replace_file_content`, `multi_replace_file_content`, `sed_file`, `notebook_edit` and `send_command_input`, and the default `Workspace` of `invoke_subagent` (above).
+- `agy -p /config`'s key list (below).
 
 `SETTINGS_KEYS` in `agy_launch.rs` is the key list agy 1.5.26 prints for `agy -p /config`; agy aborts on any other `--settings` key. After an agy update, run `agy -p /config` and replace the list with its top-level keys.
 

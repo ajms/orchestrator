@@ -33,9 +33,14 @@ pub(super) fn launch_settings(spec: &LaunchSpec, user: Option<&Value>) -> (Value
     let mut dropped = Vec::new();
     for (list, rules) in [("allow", &spec.preset.allow), ("deny", &spec.preset.deny)] {
         for rule in rules {
-            match agy_rule(rule) {
-                Some(rule) => add_rule(&mut permissions, list, rule),
-                None => dropped.push(rule.clone()),
+            let dropped_because = match agy_rule(rule) {
+                Some(translated) => add_rule(&mut permissions, list, translated)
+                    .is_none()
+                    .then(|| format!("permissions.{list} in agy's settings.json is not a list")),
+                None => Some("agy has no equivalent".into()),
+            };
+            if let Some(why) = dropped_because {
+                dropped.push(format!("the Preset rule {rule} is left out: {why}"));
             }
         }
     }
@@ -53,16 +58,16 @@ fn agy_rule(rule: &str) -> Option<String> {
     (!prefix.is_empty()).then(|| format!("command({prefix})"))
 }
 
-fn add_rule(permissions: &mut Value, list: &str, rule: String) {
-    let Some(permissions) = permissions.as_object_mut() else {
-        return;
-    };
-    let rules = permissions.entry(list).or_insert_with(|| json!([]));
-    if let Some(rules) = rules.as_array_mut()
-        && !rules.iter().any(|existing| existing == &rule)
-    {
+fn add_rule(permissions: &mut Value, list: &str, rule: String) -> Option<()> {
+    let rules = permissions
+        .as_object_mut()?
+        .entry(list)
+        .or_insert_with(|| json!([]))
+        .as_array_mut()?;
+    if !rules.iter().any(|existing| existing == &rule) {
         rules.push(rule.into());
     }
+    Some(())
 }
 
 pub(super) fn user_statusline_command(user: &Value) -> Option<String> {

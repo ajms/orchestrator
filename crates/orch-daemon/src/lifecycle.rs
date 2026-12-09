@@ -632,6 +632,9 @@ impl Daemon {
         };
         let spawned = match launch {
             Ok(launch) => {
+                for warning in launch.adapter.launch_warnings(&launch.spec) {
+                    eprintln!("orch daemon: Session {}: {warning}", id.as_str());
+                }
                 let prepared = prepare(&launch.adapter, launch.sandbox.is_some()).await;
                 let sandbox = match (prepared, &launch.sandbox) {
                     (Err(message), _) => Err(message),
