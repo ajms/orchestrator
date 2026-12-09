@@ -7,6 +7,7 @@ use serde_json::Value;
 
 const LIVE: &str = "607966c7-e574-4c6a-8c08-47602ba08868";
 const DRAFTED: &str = "ab45db98-6c4c-40d7-8219-e5d9974ebb83";
+const DRAFT: &str = "Add a.txt\n";
 const WORKTREE: &str = "/repos/app/.orchestrator/worktrees/fix";
 
 fn agy() -> Agy {
@@ -57,7 +58,8 @@ fn cleanup(conversation: &str) -> Option<Result<Argv, String>> {
 }
 
 #[test]
-fn an_agy_draft_is_a_fresh_plan_mode_print_run_outside_the_sessions_conversation_and_hooks() {
+fn an_agy_draft_is_a_fresh_print_run_in_the_default_mode_outside_the_sessions_conversation_and_hooks()
+ {
     let run = agy()
         .draft(&spec(Duration::from_secs(180)), &|_| None)
         .unwrap()
@@ -68,8 +70,8 @@ fn an_agy_draft_is_a_fresh_plan_mode_print_run_outside_the_sessions_conversation
     assert_eq!(flag(args, "-p"), Some(""));
     assert_eq!(flag(args, "--input-format"), Some("stream-json"));
     assert_eq!(flag(args, "--output-format"), Some("stream-json"));
-    assert_eq!(flag(args, "--mode"), Some("plan"));
     for absent in [
+        "--mode",
         "--conversation",
         "--add-dir",
         "-i",
@@ -159,7 +161,7 @@ fn the_draft_instruction_and_base_diff_go_in_as_one_stream_json_user_line() {
 #[test]
 fn the_draft_is_the_final_results_response_and_its_one_shot_conversation_is_cleaned() {
     for (fixture, conversation, response) in [
-        ("draft.jsonl", DRAFTED, "A\n"),
+        ("draft.jsonl", DRAFTED, DRAFT),
         ("plan-mode.jsonl", LIVE, "Reply with the word ok.\n"),
     ] {
         let drafted = read(&print(fixture), 0, "");
@@ -214,7 +216,7 @@ fn a_draft_conversation_id_that_is_not_a_uuid_is_never_cleaned() {
 
         let drafted = read(&stdout, 0, "");
 
-        assert_eq!(drafted.text, Ok("A\n".into()), "{id}");
+        assert_eq!(drafted.text, Ok(DRAFT.into()), "{id}");
         let skipped = drafted.cleanup.expect(id).expect_err(id);
         assert!(skipped.contains(id), "{skipped}");
     }

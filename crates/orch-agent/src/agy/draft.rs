@@ -26,8 +26,6 @@ pub(super) fn argv(program: &str, spec: &DraftSpec, user: Option<&Value>) -> Arg
             "stream-json",
             "--output-format",
             "stream-json",
-            "--mode",
-            "plan",
             "--print-timeout",
             &format!("{}ms", print_timeout(spec.timeout).as_millis()),
             "--settings",

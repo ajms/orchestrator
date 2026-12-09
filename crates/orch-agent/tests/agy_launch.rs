@@ -9,7 +9,7 @@ use tempfile::TempDir;
 const SESSION: &str = "5f0c6a52-6a3e-4d3b-9d7e-0b1f8c1e2a90";
 const WORKTREE: &str = "/repos/app/.orchestrator/worktrees/fix";
 const HOOKS_DIR: &str = "/repos/app/.orchestrator/worktrees/fix/.orch-agy";
-const SETTINGS_KEYS: [&str; 39] = [
+const SETTINGS_KEYS: [&str; 40] = [
     "agentMode",
     "allowNonWorkspaceAccess",
     "altScreenMode",
@@ -49,6 +49,7 @@ const SETTINGS_KEYS: [&str; 39] = [
     "useG1Credits",
     "useTerminalCursor",
     "verbosity",
+    "vimInsertFirst",
 ];
 
 struct Home {

@@ -45,9 +45,9 @@ fn a_tap_yields_the_context_gauge_the_conversations_context_and_output_tokens_an
         UsageSample {
             conversation: Some(ConversationId(ROOT.into())),
             model: Some("Gemini 3.8 Flash (Low)".into()),
-            context_used_percent: Some(1.2604713439941406),
+            context_used_percent: Some(1.25274658203125),
             context_window_tokens: Some(1_048_576),
-            input_tokens: Some(13_217),
+            input_tokens: Some(13_136),
             output_tokens: Some(1),
             cost_usd: None,
             five_hour: None,
