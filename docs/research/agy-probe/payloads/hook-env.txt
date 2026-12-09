@@ -1,0 +1,9 @@
+PWD=<probe>/ws1/.agents
+HOME=~
+LANG=en_GB.UTF-8
+ANTIGRAVITY_CONVERSATION_ID=ab45db98-6c4c-40d7-8219-e5d9974ebb83
+TERM=xterm-256color
+SHLVL=2
+PATH=<inherited>
+_=/usr/bin/env
+# every other variable of the agy process is inherited unchanged
