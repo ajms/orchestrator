@@ -17,12 +17,12 @@ use transcript::TranscriptTitles;
 use crate::profile::{Dirs, path_text};
 use crate::shell::quote;
 use crate::{
-    AgentAdapter, Argv, Capabilities, DraftRun, DraftSpec, GuardAnswer, LaunchSpec, PayloadError,
-    ProfileRender, Projection, SandboxNeeds, SubagentTranscripts, TitleWatch, WorktreeRequest,
+    AgentAdapter, Argv, Capabilities, DraftRun, DraftSpec, GUARD_WAIT, GuardAnswer, LaunchSpec,
+    PayloadError, ProfileRender, Projection, SandboxNeeds, SubagentTranscripts, TitleWatch,
+    WorktreeRequest,
 };
 
 const GUARD_HOOK: HookEvent = HookEvent::PreToolUse;
-const GUARD_WAIT_SECS: u64 = 7 * 24 * 60 * 60;
 const CONFIG_CARVE_OUTS: [&str; 9] = [
     "settings.json",
     "settings.local.json",
@@ -85,7 +85,7 @@ impl ClaudeCode {
             .map(|event| {
                 let mut hook = json!({ "type": "command", "command": hook_command });
                 if event == GUARD_HOOK {
-                    hook["timeout"] = json!(GUARD_WAIT_SECS);
+                    hook["timeout"] = json!(GUARD_WAIT.as_secs());
                 }
                 (event.name(), json!([{ "matcher": "*", "hooks": [hook] }]))
             })

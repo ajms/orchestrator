@@ -269,3 +269,137 @@ fn a_sandboxed_launch_needs_agys_file_token() {
     home.seed(".gemini/antigravity-cli/antigravity-oauth-token", "{}");
     assert_eq!(home.agy().prepare_sandbox(&no_env), Ok(()));
 }
+
+fn with_mode(mode: Option<PermissionMode>) -> Preset {
+    Preset {
+        name: "p".into(),
+        mode,
+        ..Preset::inherit()
+    }
+}
+
+fn mode_args(args: &[String]) -> Vec<String> {
+    let (_, rest) = settings_and_rest(args);
+    rest[2..]
+        .iter()
+        .take_while(|arg| !["-i", "--conversation"].contains(&arg.as_str()))
+        .cloned()
+        .collect()
+}
+
+fn launched_in(mode: Option<PermissionMode>) -> Vec<String> {
+    let spec = LaunchSpec {
+        preset: with_mode(mode),
+        ..spec().with_prompt("fix it")
+    };
+    mode_args(&Home::new().agy().launch(&spec).args)
+}
+
+#[test]
+fn each_presets_mode_launches_agy_in_its_mode() {
+    use PermissionMode as M;
+    let cases: [(Option<PermissionMode>, &[&str]); 7] = [
+        (None, &[]),
+        (Some(M::Default), &[]),
+        (Some(M::AcceptEdits), &["--mode", "accept-edits"]),
+        (Some(M::Plan), &["--mode", "plan"]),
+        (Some(M::Auto), &["--mode", "auto"]),
+        (
+            Some(M::BypassPermissions),
+            &["--dangerously-skip-permissions"],
+        ),
+        (Some(M::DontAsk), &["--mode", "accept-edits"]),
+    ];
+    for (mode, args) in cases {
+        assert_eq!(launched_in(mode), strings(args), "{mode:?}");
+    }
+}
+
+fn resumed_in(preset: Option<PermissionMode>, observed: Option<PermissionMode>) -> Vec<String> {
+    let spec = LaunchSpec {
+        preset: with_mode(preset),
+        ..spec()
+    };
+    let conversation = ConversationId("607966c7-e574-4c6a-8c08-47602ba08868".into());
+    let argv = Home::new()
+        .agy()
+        .resume(&spec, &conversation, observed)
+        .unwrap();
+    mode_args(&argv.args)
+}
+
+#[test]
+fn resume_keeps_the_mode_the_user_switched_to() {
+    use PermissionMode as M;
+    assert_eq!(
+        resumed_in(Some(M::Default), Some(M::Plan)),
+        strings(&["--mode", "plan"])
+    );
+    assert_eq!(resumed_in(Some(M::Plan), Some(M::Default)), strings(&[]));
+    assert_eq!(
+        resumed_in(Some(M::AcceptEdits), None),
+        strings(&["--mode", "accept-edits"])
+    );
+    assert_eq!(resumed_in(None, Some(M::Plan)), strings(&[]));
+}
+
+#[test]
+fn a_bypassing_preset_keeps_skipping_permissions_in_whatever_mode_it_resumes() {
+    use PermissionMode as M;
+    assert_eq!(
+        resumed_in(Some(M::BypassPermissions), Some(M::AcceptEdits)),
+        strings(&["--dangerously-skip-permissions", "--mode", "accept-edits"])
+    );
+    assert_eq!(
+        resumed_in(Some(M::BypassPermissions), Some(M::Default)),
+        strings(&["--dangerously-skip-permissions"])
+    );
+}
+
+fn launched_with_rules(home: &Home, allow: &[&str], deny: &[&str]) -> Value {
+    let spec = LaunchSpec {
+        preset: Preset {
+            allow: strings(allow),
+            deny: strings(deny),
+            ..with_mode(None)
+        },
+        ..spec()
+    };
+    settings_and_rest(&home.agy().launch(&spec).args).0["permissions"].clone()
+}
+
+#[test]
+fn preset_command_rules_join_the_users_own_rules() {
+    let home = Home::with_settings(
+        r#"{"permissions": {"allow": ["command(ls)"], "deny": ["command(rm)"], "ask": ["command(touch)"]}}"#,
+    );
+    let permissions = launched_with_rules(
+        &home,
+        &["Bash(git status:*)", "Bash(ls:*)"],
+        &["Bash(git push:*)"],
+    );
+    assert_eq!(
+        permissions,
+        json!({
+            "allow": ["command(ls)", "command(git status)"],
+            "deny": ["command(rm)", "command(git push)"],
+            "ask": ["command(touch)"],
+        })
+    );
+}
+
+#[test]
+fn preset_rules_without_a_clean_agy_equivalent_are_dropped() {
+    let permissions = launched_with_rules(
+        &Home::new(),
+        &[
+            "Bash",
+            "Bash(npm test)",
+            "Read(./src/**)",
+            "WebFetch",
+            "Bash(:*)",
+        ],
+        &["Edit(/etc/**)", "Bash(git push:*)"],
+    );
+    assert_eq!(permissions, json!({"deny": ["command(git push)"]}));
+}

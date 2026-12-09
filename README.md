@@ -11,7 +11,7 @@ The domain vocabulary (Session, Repo, Worktree, Landing, Preset, Guard, Trust…
 - Linux (other platforms are out of scope)
 - git ≥ 2.40
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude` on `PATH`), set up as you normally use it; `orch` uses your own `~/.claude` configuration
-- optionally, Google's Antigravity CLI (`agy` 1.5 on `PATH`) to run Sessions with `[agent] name = "agy"`. `orch` never writes `~/.gemini`: each launch passes `--settings` with orch's statusline, your Worktree as a trusted workspace and your own `permissions`, and `--add-dir <Worktree>/.orch-agy` with orch's hooks (kept out of git through `.git/info/exclude`). The Sandbox has no keyring, so a sandboxed agy Session needs agy's file token `~/.gemini/antigravity-cli/antigravity-oauth-token`; sign in once with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy` to create it. agy Sessions report their Agent state and take agy's own title; Guards, Preset modes, usage and Subagent rows come later ([ADR 0023](docs/adr/0023-agy-is-configured-per-launch.md))
+- optionally, Google's Antigravity CLI (`agy` 1.5 on `PATH`) to run Sessions with `[agent] name = "agy"`. `orch` never writes `~/.gemini`: each launch passes `--settings` with orch's statusline, your Worktree as a trusted workspace and your own `permissions`, and `--add-dir <Worktree>/.orch-agy` with orch's hooks (kept out of git through `.git/info/exclude`). The Sandbox has no keyring, so a sandboxed agy Session needs agy's file token `~/.gemini/antigravity-cli/antigravity-oauth-token`; sign in once with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy` to create it. agy Sessions report their Agent state, take agy's own title, have Guards and follow their Preset ([Presets under agy](#presets-under-agy)); usage and Subagent rows come later ([ADR 0023](docs/adr/0023-agy-is-configured-per-launch.md))
 - [`gh`](https://cli.github.com/), authenticated, for PR Landing and PR status
 - [bubblewrap](https://github.com/containers/bubblewrap) 0.5.0 or later (`bwrap` on `PATH`) with unprivileged user namespaces, for the Sandbox. On Ubuntu 24.04 and later, `kernel.apparmor_restrict_unprivileged_userns = 1` blocks them, so add an AppArmor profile for `bwrap`. `orch doctor` checks this.
 - a freedesktop notification daemon for desktop notifications (optional)
@@ -240,6 +240,24 @@ Per-Repo keys (valid in `[defaults]`, `[repos."<path>"]` and `.orchestrator.toml
 | `ORCH_PORT_BASE` | First port of the Session's block (see `ports`), e.g. `PORT=$((ORCH_PORT_BASE + 1))` |
 
 State lives in `~/.local/state/orchestrator/state.db`. Runtime sockets live under `$XDG_RUNTIME_DIR/orchestrator`.
+
+### Presets under agy
+
+agy has fewer modes than Claude, so each Preset `mode` launches, resumes and restarts agy as close as it gets:
+
+| `mode` | agy |
+| --- | --- |
+| `default`, or `inherit` (no mode) | no flag: agy's default mode |
+| `acceptEdits`, `dontAsk` | `--mode accept-edits`: file edits are approved, commands still ask |
+| `plan` | `--mode plan`: research and plan only |
+| `auto` | `--mode auto`; agy falls back to its default mode where the account can't use it |
+| `bypassPermissions` | `--dangerously-skip-permissions`; on accounts whose admin enforces review, commands still ask |
+
+A mode you switch to with Shift+Tab is kept when the Session resumes, as with Claude, unless the Preset is `inherit`. Under `bypassPermissions` the resumed agy keeps skipping permissions in that mode.
+
+`allow` and `deny` join your own `permissions` from `~/.gemini/antigravity-cli/settings.json` for that run (nothing is written there). Only command-prefix rules have a clean agy equivalent: `Bash(git status:*)` becomes `command(git status)`. Every other rule (`Bash`, an exact `Bash(npm test)`, `Read(…)`, `Edit(…)`, `WebFetch`, …) is left out, and the Daemon's log names it. agy's own permission policy still decides what a rule does: on an account whose admin enforces review, `allow` rules don't stop commands from asking.
+
+agy Sessions have the same Guards as Claude Sessions. A command or a file write that hits one asks you in `orch` first; if you allow it, agy's own permissions then apply as usual, and if you deny it, agy's model reads `tool call denied by pre-tool hook: <reason>`. When `orch` can't answer (the Daemon is stopped or doesn't answer in time), the call is denied. agy's subagents on their own git branch (`Workspace: "branch"`) are always refused, since they would run outside the Worktree and its Guards; the model is told to use `share` or `inherit`.
 
 ### Sandbox
 

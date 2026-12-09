@@ -12,7 +12,7 @@ pub(super) fn user_settings(home: &Path) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-pub(super) fn launch_settings(spec: &LaunchSpec, user: Option<&Value>) -> Value {
+pub(super) fn launch_settings(spec: &LaunchSpec, user: Option<&Value>) -> (Value, Vec<String>) {
     let tap = format!(
         "{} tap --agent {} --session {}",
         quote(&spec.orch_program),
@@ -26,10 +26,43 @@ pub(super) fn launch_settings(spec: &LaunchSpec, user: Option<&Value>) -> Value 
     if let Some(worktree) = &spec.worktree {
         settings["trustedWorkspaces"] = json!([worktree.to_string_lossy()]);
     }
-    if let Some(permissions) = user.and_then(|user| user.get("permissions")) {
-        settings["permissions"] = permissions.clone();
+    let mut permissions = user
+        .and_then(|user| user.get("permissions"))
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    let mut dropped = Vec::new();
+    for (list, rules) in [("allow", &spec.preset.allow), ("deny", &spec.preset.deny)] {
+        for rule in rules {
+            match agy_rule(rule) {
+                Some(rule) => add_rule(&mut permissions, list, rule),
+                None => dropped.push(rule.clone()),
+            }
+        }
     }
-    settings
+    if permissions
+        .as_object()
+        .is_some_and(|rules| !rules.is_empty())
+    {
+        settings["permissions"] = permissions;
+    }
+    (settings, dropped)
+}
+
+fn agy_rule(rule: &str) -> Option<String> {
+    let prefix = rule.strip_prefix("Bash(")?.strip_suffix(":*)")?.trim();
+    (!prefix.is_empty()).then(|| format!("command({prefix})"))
+}
+
+fn add_rule(permissions: &mut Value, list: &str, rule: String) {
+    let Some(permissions) = permissions.as_object_mut() else {
+        return;
+    };
+    let rules = permissions.entry(list).or_insert_with(|| json!([]));
+    if let Some(rules) = rules.as_array_mut()
+        && !rules.iter().any(|existing| existing == &rule)
+    {
+        rules.push(rule.into());
+    }
 }
 
 pub(super) fn user_statusline_command(user: &Value) -> Option<String> {

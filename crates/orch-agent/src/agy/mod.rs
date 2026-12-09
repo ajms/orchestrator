@@ -5,15 +5,20 @@ mod tap;
 use std::path::{Path, PathBuf};
 
 use orch_core::{AgentEvent, ConversationId, PermissionMode};
+use serde_json::json;
 
 use crate::{
-    AgentAdapter, Argv, Capabilities, LaunchSpec, PayloadError, ProfileRender, SandboxNeeds,
+    AgentAdapter, Argv, Capabilities, GuardAnswer, LaunchSpec, PayloadError, ProfileRender,
+    SandboxNeeds,
 };
 
 pub const AGY: &str = "agy";
 
 const STATE_DIR: &str = ".gemini/antigravity-cli";
 const TOKEN_FILE: &str = "antigravity-oauth-token";
+const SKIP_PERMISSIONS: &str = "--dangerously-skip-permissions";
+const UNCHECKED: &str = "orch could not check this tool call: its Daemon is not running or did \
+     not answer. Start orch again, then retry.";
 const READ_ONLY_PATHS: [&str; 5] = [
     ".gemini/config",
     ".gemini/skills",
@@ -38,23 +43,44 @@ impl Default for Agy {
 }
 
 impl Agy {
-    fn interactive(&self, spec: &LaunchSpec, tail: &[&str]) -> Argv {
+    fn interactive(&self, spec: &LaunchSpec, mode: Option<PermissionMode>, tail: &[&str]) -> Argv {
         let user = self.home.as_deref().and_then(settings::user_settings);
-        let settings = settings::launch_settings(spec, user.as_ref()).to_string();
+        let (settings, dropped) = settings::launch_settings(spec, user.as_ref());
+        for rule in dropped {
+            eprintln!("orch: agy has no equivalent for the Preset rule {rule}; it is left out");
+        }
         let hooks_dir = spec.worktree.as_ref().map(|worktree| {
             [
                 "--add-dir".to_string(),
                 worktree.join(hooks::HOOKS_DIR).to_string_lossy().into(),
             ]
         });
+        let skip_permissions = (spec.preset.mode == Some(PermissionMode::BypassPermissions))
+            .then(|| SKIP_PERMISSIONS.to_string());
         Argv {
             program: self.program.clone(),
-            args: ["--settings".to_string(), settings]
+            args: ["--settings".to_string(), settings.to_string()]
                 .into_iter()
                 .chain(hooks_dir.into_iter().flatten())
+                .chain(skip_permissions)
+                .chain(
+                    cycle_mode(mode)
+                        .map(|mode| ["--mode".to_string(), mode.to_string()])
+                        .into_iter()
+                        .flatten(),
+                )
                 .chain(tail.iter().map(|arg| arg.to_string()))
                 .collect(),
         }
+    }
+}
+
+fn cycle_mode(mode: Option<PermissionMode>) -> Option<&'static str> {
+    match mode? {
+        PermissionMode::Default | PermissionMode::BypassPermissions => None,
+        PermissionMode::AcceptEdits | PermissionMode::DontAsk => Some("accept-edits"),
+        PermissionMode::Plan => Some("plan"),
+        PermissionMode::Auto => Some("auto"),
     }
 }
 
@@ -63,15 +89,18 @@ impl AgentAdapter for Agy {
         Capabilities {
             hooks: true,
             resume: true,
+            modes: true,
+            guards: true,
             titles: true,
             ..Capabilities::default()
         }
     }
 
     fn launch(&self, spec: &LaunchSpec) -> Argv {
+        let mode = spec.preset.mode;
         match &spec.prompt {
-            Some(prompt) => self.interactive(spec, &["-i", prompt]),
-            None => self.interactive(spec, &[]),
+            Some(prompt) => self.interactive(spec, mode, &["-i", prompt]),
+            None => self.interactive(spec, mode, &[]),
         }
     }
 
@@ -79,13 +108,31 @@ impl AgentAdapter for Agy {
         &self,
         spec: &LaunchSpec,
         conversation: &ConversationId,
-        _mode: Option<PermissionMode>,
+        observed_mode: Option<PermissionMode>,
     ) -> Option<Argv> {
-        Some(self.interactive(spec, &["--conversation", conversation.as_str()]))
+        let mode = spec.preset.mode.and(observed_mode.or(spec.preset.mode));
+        Some(self.interactive(spec, mode, &["--conversation", conversation.as_str()]))
     }
 
     fn map_hook(&self, payload: &str) -> Result<Vec<AgentEvent>, PayloadError> {
         hooks::map_hook(payload)
+    }
+
+    fn is_guard_payload(&self, payload: &str) -> bool {
+        hooks::is_guard_payload(payload)
+    }
+
+    fn guard_refusal(&self, payload: &str) -> Option<String> {
+        hooks::guard_refusal(payload)
+    }
+
+    fn guard_answer(&self, answer: &GuardAnswer) -> Option<String> {
+        let output = match answer {
+            GuardAnswer::Proceed => json!({"decision": "ask"}),
+            GuardAnswer::Ask => json!({"decision": "deny", "reason": UNCHECKED}),
+            GuardAnswer::Deny { reason } => json!({"decision": "deny", "reason": reason}),
+        };
+        Some(output.to_string())
     }
 
     fn map_tap(&self, payload: &str) -> Result<Vec<AgentEvent>, PayloadError> {

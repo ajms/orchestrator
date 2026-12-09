@@ -15,9 +15,12 @@ pub fn run(session: &str, agent: &str) -> ExitCode {
         .ok()
         .map(|session| locate_socket(&session));
     if let Some(adapter) = adapter.filter(|adapter| adapter.is_guard_payload(&payload)) {
-        let answer = socket.map_or(GuardAnswer::Ask, |socket| {
-            request_guard(&socket, agent, &payload)
-        });
+        let answer = match adapter.guard_refusal(&payload) {
+            Some(reason) => GuardAnswer::Deny { reason },
+            None => socket.map_or(GuardAnswer::Ask, |socket| {
+                request_guard(&socket, agent, &payload)
+            }),
+        };
         if let Some(output) = adapter.guard_answer(&answer) {
             println!("{output}");
         }

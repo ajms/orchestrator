@@ -11,6 +11,7 @@ What agy's statusline sends to `orch tap --agent agy`. Copied verbatim from `sta
 - `question.json` [5]: an `ask_question` is open (`tool_use` without `tool_confirmation_pending`).
 - `subagent-working.json` [6] and `subagent-idle.json` [7]: the parent Conversation while its Subagent is `running`; agy shows the parent `idle` while it waits.
 - `titled.json` [9]: idle, after agy named the Conversation `Reply With Ok`.
+- `plan-mode.json` [8] and `accept-edits-mode.json` [10]: idle after Shift+Tab into plan and accept-edits mode (`cycle_mode`). In default mode the field is absent, as in every other tap here.
 
 Derived, not recorded:
 
@@ -26,6 +27,7 @@ What agy sends to `orch hook --agent agy`: the `payload` of lines in `hooks-one-
 - `ask-question.json` [13]: `PreToolUse` of `ask_question`.
 - `subagent-session-start.json` [17], `subagent-pre-tool-use.json` [20], `subagent-stop.json` [24]: a Subagent's own hooks (`conversationId != rootConversationId`).
 - `stop-waiting-on-subagent.json` [19]: the parent's `Stop` with `fullyIdle: false` while its Subagent runs.
+- `run-command.json` [7], `read-file.json` [9], `edit-file.json` [11], `invoke-subagent.json` [15]: `PreToolUse` of `run_command` (`CommandLine`), `read_file`, `edit_file` (`Path`) and an `invoke_subagent` with `Workspace: "inherit"`.
 
 Derived, for cases the probe didn't capture:
 
@@ -33,6 +35,24 @@ Derived, for cases the probe didn't capture:
 - `stop-error.json`: `stop.json` with `terminationReason: "ERROR"` and an `error`. agy's docs describe it; the probe couldn't provoke one.
 - `session-start-in-worktree.json`: `session-start.json` as agy sends it with orch's hooks dir: `workspacePaths` gains `<Worktree>/.orch-agy`, after the Worktree.
 - `session-start-outside-worktree.json`, `pre-tool-use-outside-worktree.json`: an extra workspace sorts first, so agy runs there instead of the Worktree.
+- `invoke-subagent-branch.json`: `invoke-subagent.json` with `Workspace: "branch"`, which orch refuses. The probe ran one, but its payload wasn't kept.
+
+`agy_guards.rs` also renames the tool of `edit-file.json` to each other file-writing tool agy 1.5.26 advertises (`write_to_file`, `replace_file_content`, `multi_replace_file_content`, `sed_file`, `notebook_edit`). Only `write_file` and `edit_file` were seen in hooks, both with `Path`; the others' arguments are assumed to name the file `Path` too. Check them when a model that uses them is recorded.
+
+## Permission rules
+
+What the probe confirmed of agy 1.5.26's rule syntax in `permissions.allow`/`deny`/`ask`:
+
+- **Commands: `command(<prefix>)`.** A deny `command(rm)` refused `rm b.txt` ("Matches user-configured deny rule", `docs/research/agy-probe/payloads/transcript_full-sample.jsonl`). agy's headless hint names the same form (`command(<target>)`, `payloads/print-json-denied.json`). orch translates `Bash(<prefix>:*)` to it.
+- **Allow rules** never visibly took effect on the probe's Enterprise account, where every command asks; whether `command(...)` allows auto-approve elsewhere is unconfirmed.
+- **Paths: not confirmed.** No path rule was tried, so orch translates none (`Read(...)`, `Edit(...)`, `Write(...)` are left out).
+
+To confirm or extend this after an agy update, outside orch, put a rule into `--settings` and run one headless turn; a refused or unapproved command shows up in `denied_actions` of the JSON result, e.g.:
+
+```sh
+agy -p "run the shell command: git status" --output-format json \
+  --settings '{"permissions":{"deny":["command(git status)"]}}'
+```
 
 ## Re-recording
 

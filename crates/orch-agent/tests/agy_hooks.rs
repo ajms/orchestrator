@@ -1,7 +1,7 @@
 use std::path::Path;
 
-use orch_agent::{AgentAdapter, Agy, LaunchSpec, Preset, ProfileRender};
-use orch_core::{AgentEvent, ConversationId, FailureKind, SessionId};
+use orch_agent::{AgentAdapter, Agy, GUARD_WAIT, LaunchSpec, Preset, ProfileRender};
+use orch_core::{AgentEvent, ConversationId, FailureKind, PermissionMode, SessionId};
 use serde_json::{Value, json};
 
 const SESSION: &str = "5f0c6a52-6a3e-4d3b-9d7e-0b1f8c1e2a90";
@@ -26,8 +26,31 @@ fn hook(name: &str) -> Vec<AgentEvent> {
         .collect()
 }
 
-fn tap(name: &str) -> Vec<AgentEvent> {
+fn hook_without_guard_checks(name: &str) -> Vec<AgentEvent> {
+    hook(name)
+        .into_iter()
+        .filter(|event| !matches!(event, AgentEvent::GuardCheck { .. }))
+        .collect()
+}
+
+fn tap_and_mode(name: &str) -> Vec<AgentEvent> {
     Agy::default().map_tap(&fixture("taps", name)).unwrap()
+}
+
+fn tap(name: &str) -> Vec<AgentEvent> {
+    tap_and_mode(name)
+        .into_iter()
+        .filter(|event| !matches!(event, AgentEvent::ModeChanged { .. }))
+        .collect()
+}
+
+fn tapped_mode(name: &str) -> Option<PermissionMode> {
+    tap_and_mode(name)
+        .into_iter()
+        .find_map(|event| match event {
+            AgentEvent::ModeChanged { mode } => Some(mode),
+            _ => None,
+        })
 }
 
 fn conversation(id: &str) -> AgentEvent {
@@ -69,19 +92,19 @@ fn hooks_report_the_turn_of_the_root_conversation() {
         ),
     ];
     for (name, events) in cases {
-        assert_eq!(hook(name), events, "{name}");
+        assert_eq!(hook_without_guard_checks(name), events, "{name}");
     }
 }
 
 #[test]
-fn a_subagents_hooks_report_nothing_yet() {
-    for name in [
-        "subagent-session-start",
-        "subagent-pre-tool-use",
-        "subagent-stop",
-    ] {
+fn a_subagents_hooks_report_nothing_but_its_guard_checks_yet() {
+    for name in ["subagent-session-start", "subagent-stop"] {
         assert_eq!(hook(name), vec![], "{name}");
     }
+    assert!(matches!(
+        hook("subagent-pre-tool-use").as_slice(),
+        [AgentEvent::GuardCheck { .. }]
+    ));
 }
 
 #[test]
@@ -147,6 +170,19 @@ fn taps_report_what_no_hook_sees() {
 }
 
 #[test]
+fn taps_report_the_mode_the_user_cycled_to_once_agy_is_up() {
+    assert_eq!(tapped_mode("plan-mode"), Some(PermissionMode::Plan));
+    assert_eq!(
+        tapped_mode("accept-edits-mode"),
+        Some(PermissionMode::AcceptEdits)
+    );
+    for name in ["idle", "working", "permission"] {
+        assert_eq!(tapped_mode(name), Some(PermissionMode::Default), "{name}");
+    }
+    assert_eq!(tapped_mode("authenticating"), None);
+}
+
+#[test]
 fn a_malformed_tap_is_an_error() {
     assert!(Agy::default().map_tap("{").is_err());
 }
@@ -197,8 +233,13 @@ fn every_hook_event_runs_orch_hook_for_the_session() {
         "command": format!("'/opt/orch/bin/orch' hook --agent agy --session '{SESSION}'"),
     }]);
     let per_tool = json!([{"matcher": "*", "hooks": orch}]);
+    let mut hooks = worktree.hooks_file();
+    let guard = hooks["orch"]["PreToolUse"][0]["hooks"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("timeout");
     assert_eq!(
-        worktree.hooks_file(),
+        hooks,
         json!({"orch": {
             "SessionStart": orch,
             "PreInvocation": orch,
@@ -207,5 +248,10 @@ fn every_hook_event_runs_orch_hook_for_the_session() {
             "PreToolUse": per_tool,
             "PostToolUse": per_tool,
         }})
+    );
+    let timeout = guard.and_then(|timeout| timeout.as_u64()).unwrap_or(0);
+    assert!(
+        timeout > GUARD_WAIT.as_secs(),
+        "agy gives up on orch's Guard after {timeout}s, before orch does"
     );
 }

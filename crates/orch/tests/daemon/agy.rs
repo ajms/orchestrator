@@ -1,4 +1,6 @@
-use orch_protocol::{AgentStateView as State, CreateSession, PhaseView, Reply, Request};
+use orch_protocol::{
+    AgentStateView as State, CreateSession, GuardChoice, GuardKindView, PhaseView, Reply, Request,
+};
 
 use crate::bwrap::bwrap_runs;
 use crate::common::*;
@@ -25,7 +27,7 @@ fn signed_in(env: &Env) {
 }
 
 #[tokio::test]
-async fn an_agy_session_resumes_the_conversation_its_statusline_last_reported() {
+async fn an_agy_session_resumes_the_conversation_and_mode_its_statusline_last_reported() {
     let env = agy_env();
     signed_in(&env);
     let _daemon = env.start_daemon().await;
@@ -33,6 +35,7 @@ async fn an_agy_session_resumes_the_conversation_its_statusline_last_reported() 
     let repo = env.repo("app");
     let create = CreateSession {
         title: Some("Fix it".into()),
+        preset: Some("edits".into()),
         ..CreateSession::new(&repo, "Fix it")
     };
     let id = client.create(create).await;
@@ -49,15 +52,17 @@ async fn an_agy_session_resumes_the_conversation_its_statusline_last_reported() 
     let mut pane = env.pane(&id, PANE).await;
     pane.wait_for_text("arg> -i").await;
     pane.wait_for_text("arg> Fix it").await;
+    pane.wait_for_text("mode> accept-edits").await;
 
     for (conversation, reported) in [(CONVERSATION, "the first tap"), (FORKED, "the /fork")] {
         pane.type_line(&format!(
-            r#"tap --agent agy {{"agent_state":"working","conversation_id":"{conversation}"}}"#
+            r#"tap --agent agy {{"agent_state":"working","conversation_id":"{conversation}","cycle_mode":"plan"}}"#
         ))
         .await;
         client
             .until(&id, reported, |view| {
                 view.conversation.as_deref() == Some(conversation)
+                    && view.mode.as_deref() == Some("plan")
             })
             .await;
     }
@@ -81,6 +86,7 @@ async fn an_agy_session_resumes_the_conversation_its_statusline_last_reported() 
         .await;
     let mut pane = env.pane(&id, PANE).await;
     pane.wait_for_text(&format!("conversation> {FORKED}")).await;
+    pane.wait_for_text("mode> plan").await;
     pane.type_line("print announced").await;
     pane.wait_for_text("announced").await;
     assert!(!pane.text().contains("arg> -i"));
@@ -239,6 +245,123 @@ async fn a_sandboxed_agy_session_without_its_file_token_is_refused_with_a_hint()
     assert!(
         error.contains("AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1"),
         "{error}"
+    );
+}
+
+fn pushing_from(worktree: &std::path::Path) -> String {
+    Report::Hook
+        .fixture("run-command")
+        .replace(PROBE_WORKTREE, worktree.to_str().unwrap())
+        .replace("touch b.txt", "git push origin main")
+        .trim_end()
+        .to_string()
+}
+
+fn guard_answer_from_orch_hook(env: &Env, id: &orch_core::SessionId, payload: &str) -> String {
+    use std::io::Write;
+    let mut child = env
+        .orch()
+        .args(["hook", "--agent", "agy", "--session", id.as_str()])
+        .env("ORCH_HOLDER_SOCKET", env.holder_socket(id))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success());
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn decision(output: &str) -> serde_json::Value {
+    serde_json::from_str(output.trim()).unwrap_or_else(|_| panic!("not a decision: {output:?}"))
+}
+
+#[tokio::test]
+async fn a_guarded_agy_command_asks_the_user_and_agy_gets_their_answer() {
+    let env = agy_env();
+    signed_in(&env);
+    let _daemon = env.start_daemon().await;
+    let mut client = env.client().await;
+    let id = running_session(&env, &mut client, "Guarded").await;
+    let view = client
+        .until(&id, "held", |view| view.holder_pid.is_some())
+        .await;
+    let mut pane = env.pane(&id, PANE).await;
+
+    for (choice, answered) in [
+        (GuardChoice::AllowOnce, r#"hook> {"decision":"ask"}"#),
+        (GuardChoice::Deny, r#"hook> {"decision":"deny","reason":"#),
+    ] {
+        pane.type_line(&format!(
+            "hook --agent agy {}",
+            pushing_from(&view.worktree)
+        ))
+        .await;
+        let prompt = client
+            .until(&id, "a Guard prompt", |view| !view.guard_prompts.is_empty())
+            .await
+            .guard_prompts[0]
+            .clone();
+        assert_eq!(prompt.tool, "Bash");
+        assert_eq!(prompt.kind, GuardKindView::BaseBranch);
+        let reply = client
+            .request(Request::AnswerGuard {
+                session: id.clone(),
+                guard: prompt.id,
+                choice,
+            })
+            .await;
+        assert_eq!(reply, Ok(Reply::Done));
+        pane.wait_for_text(answered).await;
+        client
+            .until(&id, "no Guard prompt", |view| view.guard_prompts.is_empty())
+            .await;
+    }
+}
+
+#[tokio::test]
+async fn with_the_daemon_stopped_a_guarded_agy_call_is_denied() {
+    let env = agy_env();
+    signed_in(&env);
+    let mut daemon = env.start_daemon().await;
+    let mut client = env.client().await;
+    let id = running_session(&env, &mut client, "Guarded").await;
+    let view = client
+        .until(&id, "held", |view| view.holder_pid.is_some())
+        .await;
+    daemon.kill();
+
+    let answer = decision(&guard_answer_from_orch_hook(
+        &env,
+        &id,
+        &pushing_from(&view.worktree),
+    ));
+    assert_eq!(answer["decision"], "deny", "{answer}");
+    assert!(!process_gone(view.holder_pid.unwrap() as i32));
+}
+
+#[test]
+fn a_subagent_on_its_own_branch_is_refused_before_orch_is_asked() {
+    let env = Env::new();
+    let id = orch_core::SessionId("5f0c6a52-6a3e-4d3b-9d7e-0b1f8c1e2a90".into());
+    let answer = decision(&guard_answer_from_orch_hook(
+        &env,
+        &id,
+        &Report::Hook.fixture("invoke-subagent-branch"),
+    ));
+    assert_eq!(answer["decision"], "deny", "{answer}");
+    assert!(
+        answer["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("share"),
+        "{answer}"
     );
 }
 

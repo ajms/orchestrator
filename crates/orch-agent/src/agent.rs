@@ -212,6 +212,11 @@ pub trait AgentAdapter {
         None
     }
 
+    /// A reason to deny a guarded call outright, without asking the Daemon.
+    fn guard_refusal(&self, _payload: &str) -> Option<String> {
+        None
+    }
+
     fn worktree_request(&self, _payload: &str) -> Option<WorktreeRequest> {
         None
     }

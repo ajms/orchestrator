@@ -1,4 +1,4 @@
-use orch_core::{AgentEvent, ConversationId};
+use orch_core::{AgentEvent, ConversationId, PermissionMode};
 use serde::Deserialize;
 
 use crate::PayloadError;
@@ -13,6 +13,8 @@ struct Tap {
     agent_state: Option<String>,
     #[serde(default)]
     tool_confirmation_pending: Option<bool>,
+    #[serde(default)]
+    cycle_mode: Option<String>,
     #[serde(default)]
     subagents: Option<Vec<Subagent>>,
 }
@@ -36,6 +38,19 @@ pub(super) fn map_tap(payload: &str) -> Result<Vec<AgentEvent>, PayloadError> {
         "idle" if !subagent_runs => Some(AgentEvent::TurnEnded),
         _ => None,
     };
+    let up = matches!(
+        tap.agent_state.as_deref(),
+        Some("idle" | "working" | "tool_use")
+    );
+    let mode = match tap.cycle_mode.as_deref() {
+        _ if !up => None,
+        None => Some(PermissionMode::Default),
+        Some("accept-edits") => Some(PermissionMode::AcceptEdits),
+        Some("plan") => Some(PermissionMode::Plan),
+        Some("auto") => Some(PermissionMode::Auto),
+        Some(_) => None,
+    }
+    .map(|mode| AgentEvent::ModeChanged { mode });
     let title = tap
         .conversation_title
         .filter(|title| !title.trim().is_empty())
@@ -44,5 +59,10 @@ pub(super) fn map_tap(payload: &str) -> Result<Vec<AgentEvent>, PayloadError> {
         (!tap.conversation_id.is_empty()).then_some(AgentEvent::ConversationChanged {
             id: ConversationId(tap.conversation_id),
         });
-    Ok(conversation.into_iter().chain(state).chain(title).collect())
+    Ok(conversation
+        .into_iter()
+        .chain(state)
+        .chain(mode)
+        .chain(title)
+        .collect())
 }
