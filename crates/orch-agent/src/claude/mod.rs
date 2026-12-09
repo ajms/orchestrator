@@ -17,12 +17,12 @@ use transcript::TranscriptTitles;
 use crate::profile::{Dirs, path_text};
 use crate::shell::quote;
 use crate::{
-    AgentAdapter, Argv, Capabilities, DraftRun, DraftSpec, GuardAnswer, LaunchSpec, PayloadError,
-    ProfileRender, Projection, SandboxNeeds, SubagentTranscripts, TitleWatch, WorktreeRequest,
+    AgentAdapter, Argv, Capabilities, DraftRun, DraftSpec, GUARD_HOOK_TIMEOUT, GuardAnswer,
+    LaunchSpec, PayloadError, ProfileRender, Projection, SandboxNeeds, SubagentTranscripts,
+    TitleWatch, WorktreeRequest,
 };
 
 const GUARD_HOOK: HookEvent = HookEvent::PreToolUse;
-const GUARD_WAIT_SECS: u64 = 7 * 24 * 60 * 60;
 const CONFIG_CARVE_OUTS: [&str; 9] = [
     "settings.json",
     "settings.local.json",
@@ -85,7 +85,7 @@ impl ClaudeCode {
             .map(|event| {
                 let mut hook = json!({ "type": "command", "command": hook_command });
                 if event == GUARD_HOOK {
-                    hook["timeout"] = json!(GUARD_WAIT_SECS);
+                    hook["timeout"] = json!(GUARD_HOOK_TIMEOUT.as_secs());
                 }
                 (event.name(), json!([{ "matcher": "*", "hooks": [hook] }]))
             })
@@ -165,7 +165,7 @@ impl AgentAdapter for ClaudeCode {
         conversation: &ConversationId,
         observed_mode: Option<PermissionMode>,
     ) -> Option<Argv> {
-        let mode = spec.preset.mode.and(observed_mode.or(spec.preset.mode));
+        let mode = spec.preset.resume_mode(observed_mode);
         Some(self.interactive(["--resume", conversation.as_str()], spec, mode))
     }
 
@@ -323,13 +323,16 @@ impl AgentAdapter for ClaudeCode {
         spec: &DraftSpec,
         lookup: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Option<DraftRun>, String> {
+        let Some(conversation) = &spec.conversation else {
+            return Ok(None);
+        };
         Ok(Some(DraftRun {
             argv: Argv {
                 program: self.program.clone(),
                 args: vec![
                     "-p".into(),
                     "--resume".into(),
-                    spec.conversation.as_str().into(),
+                    conversation.as_str().into(),
                     "--fork-session".into(),
                 ],
             },

@@ -76,11 +76,7 @@ fn guards_need_both_the_guards_capability_and_hooks() {
 fn an_agent_without_resume_restarts_in_a_fresh_conversation() {
     let restart = Bare.restart(&spec(Preset::inherit()), Some(&conversation()), None);
     assert_eq!(restart, Bare.launch(&spec(Preset::inherit())));
-    let draft = DraftSpec {
-        conversation: conversation(),
-        worktree: "/repos/app".into(),
-        scratch: None,
-    };
+    let draft = DraftSpec::new(Some(conversation()), "/repos/app");
     assert_eq!(Bare.draft(&draft, &|_| None), Ok(None));
 }
 

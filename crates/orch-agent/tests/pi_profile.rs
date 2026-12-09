@@ -515,6 +515,11 @@ impl Home {
             env: &env,
             worktree: Path::new("/work/tree"),
             conversation: None,
+            launch: &orch_agent::LaunchSpec::new(
+                orch_core::SessionId("s1".into()),
+                "orch",
+                orch_agent::Preset::inherit(),
+            ),
         };
         Pi::default().render_profile(&lookup, &render)
     }

@@ -4,11 +4,15 @@ mod paths;
 mod shell;
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use shell::{SimpleCommand, Word};
+
+pub const GUARD_WAIT: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+pub const GUARD_HOOK_TIMEOUT: Duration = Duration::from_secs(GUARD_WAIT.as_secs() + 60);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum GuardKind {

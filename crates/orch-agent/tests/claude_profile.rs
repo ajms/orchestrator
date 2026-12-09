@@ -86,6 +86,11 @@ impl Home {
             env: &[],
             worktree: Path::new(worktree),
             conversation,
+            launch: &orch_agent::LaunchSpec::new(
+                orch_core::SessionId("s1".into()),
+                "orch",
+                orch_agent::Preset::inherit(),
+            ),
         };
         ClaudeCode::default()
             .render_profile(&self.lookup(), &render)

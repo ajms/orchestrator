@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use crate::SubagentOutcome;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -66,6 +68,7 @@ pub enum FailureKind {
     InvalidRequest,
     Server,
     MaxOutputTokens,
+    OutsideWorktree { cwd: PathBuf, worktree: PathBuf },
     Other(String),
 }
 
@@ -104,6 +107,7 @@ pub enum AgentEvent {
     PermissionDenied,
     QuestionAsked,
     TurnEnded,
+    TurnContinues,
     Failed {
         kind: FailureKind,
     },
@@ -122,6 +126,9 @@ pub enum AgentEvent {
         agent_type: String,
         description: String,
     },
+    SubagentSeen {
+        id: SubagentId,
+    },
     SubagentFinished {
         id: SubagentId,
         outcome: SubagentOutcome,
@@ -130,6 +137,9 @@ pub enum AgentEvent {
         tool: String,
         input_json: String,
         cwd: Option<String>,
+    },
+    RunningIn {
+        cwd: PathBuf,
     },
 }
 

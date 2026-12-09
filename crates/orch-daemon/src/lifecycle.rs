@@ -632,7 +632,11 @@ impl Daemon {
         };
         let spawned = match launch {
             Ok(launch) => {
-                let sandbox = match (prepare(&launch.adapter).await, &launch.sandbox) {
+                for warning in launch.adapter.launch_warnings(&launch.spec) {
+                    eprintln!("orch daemon: Session {}: {warning}", id.as_str());
+                }
+                let prepared = prepare(&launch.adapter, launch.sandbox.is_some()).await;
+                let sandbox = match (prepared, &launch.sandbox) {
                     (Err(message), _) => Err(message),
                     (Ok(()), Some(configured)) => {
                         self.blocking_sandbox(&record, &repo, &launch.adapter, configured)
@@ -661,6 +665,7 @@ impl Daemon {
                             &launch_adapter,
                             &env,
                             &record.worktree,
+                            &launch.spec,
                             launch.conversation.as_ref(),
                         );
                         match rendered.await {
@@ -771,10 +776,11 @@ impl Daemon {
             Some(_) => None,
             None => adapter.launch_conversation(&spec),
         };
-        let argv = agent_command(adapter.as_ref(), &agent.args, spec, resume);
+        let argv = agent_command(adapter.as_ref(), &agent.args, spec.clone(), resume);
         Ok(AgentLaunch {
             adapter,
             argv,
+            spec,
             sandbox,
             conversation,
             env_commands: agent.env,
@@ -957,38 +963,61 @@ struct SandboxLaunch {
 struct AgentLaunch {
     adapter: Adapter,
     argv: Vec<String>,
+    spec: LaunchSpec,
     sandbox: Option<SandboxPaths>,
     conversation: Option<ConversationId>,
     env_commands: BTreeMap<String, String>,
 }
 
-async fn prepare(adapter: &Adapter) -> Result<(), String> {
+async fn prepare(adapter: &Adapter, sandboxed: bool) -> Result<(), String> {
     let adapter = adapter.clone();
-    tokio::task::spawn_blocking(move || adapter.prepare(&xdg::process_env))
-        .await
-        .map_err(|err| err.to_string())?
+    tokio::task::spawn_blocking(move || {
+        adapter.prepare(&xdg::process_env)?;
+        match sandboxed {
+            true => adapter.prepare_sandbox(&xdg::process_env),
+            false => Ok(()),
+        }
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 async fn render_profile(
     adapter: &Adapter,
     env: &[(String, String)],
     worktree: &Path,
+    launch: &LaunchSpec,
     conversation: Option<&ConversationId>,
 ) -> Result<(), String> {
     let adapter = adapter.clone();
     let env = env.to_vec();
     let worktree = worktree.to_path_buf();
+    let launch = launch.clone();
     let conversation = conversation.cloned();
     tokio::task::spawn_blocking(move || {
+        exclude_carve_outs(adapter.as_ref(), &worktree)?;
         let render = ProfileRender {
             env: &env,
             worktree: &worktree,
             conversation: conversation.as_ref(),
+            launch: &launch,
         };
         adapter.render_profile(&xdg::process_env, &render)
     })
     .await
     .map_err(|err| err.to_string())?
+}
+
+fn exclude_carve_outs(adapter: &dyn AgentAdapter, worktree: &Path) -> Result<(), String> {
+    let carve_outs = adapter.sandbox_needs(&xdg::process_env).worktree_carve_outs;
+    if carve_outs.is_empty() {
+        return Ok(());
+    }
+    let repo = orch_git::Repo::open(worktree).map_err(|err| err.to_string())?;
+    carve_outs.iter().try_for_each(|path| {
+        repo.exclude(&format!("/{}", path.display()))
+            .map_err(|err| format!("excluding {} from git: {err}", path.display()))
+    })
 }
 
 pub(crate) fn select_preset(

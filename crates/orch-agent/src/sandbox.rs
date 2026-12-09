@@ -44,6 +44,7 @@ pub struct SandboxNeeds {
     pub writable: Vec<PathBuf>,
     pub read_only: Vec<PathBuf>,
     pub carve_outs: Vec<PathBuf>,
+    pub worktree_carve_outs: Vec<PathBuf>,
     pub projected: Vec<Projection>,
     pub hidden: Vec<PathBuf>,
     pub env: Vec<(String, String)>,
@@ -162,12 +163,20 @@ pub fn sandbox_carve_outs(
         .carve_outs
         .iter()
         .map(|path| (path.clone(), placeholder(path)));
+    let worktree = needs
+        .worktree_carve_outs
+        .iter()
+        .map(|path| layout.worktree.join(path))
+        .map(|path| {
+            let kind = placeholder(&path);
+            (path, kind)
+        });
     let git = [
         ("hooks", Placeholder::Dir),
         ("config", Placeholder::File("")),
     ]
     .map(|(name, placeholder)| (layout.git_common_dir.join(name), placeholder));
-    agents.chain(git).collect()
+    agents.chain(worktree).chain(git).collect()
 }
 
 pub fn sandbox_args(layout: &SandboxLayout, needs: &SandboxNeeds) -> Vec<String> {

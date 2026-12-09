@@ -5,7 +5,8 @@ use std::time::{Duration, Instant};
 
 use orch_agent::{GuardAnswer, GuardHit, GuardKind, SubagentTranscripts, mode_name};
 use orch_core::{
-    AgentState, ConversationId, GateRefusal, Phase, PhaseEvent, PrStatus, SessionId, SessionStatus,
+    AgentState, ConversationId, Effect, GateRefusal, Phase, PhaseEvent, PrStatus, SessionId,
+    SessionStatus,
 };
 use orch_git::{SessionName, SessionWorktree};
 use orch_holder::{Size, ToHolder};
@@ -636,17 +637,24 @@ impl Daemon {
                 });
             let mut state = self.lock();
             let now = Instant::now();
-            let flipped: Vec<SessionId> = state
+            let ticked: Vec<(SessionId, Vec<Effect>)> = state
                 .sessions
                 .iter_mut()
                 .filter_map(|(id, live)| {
-                    let before = live.status.flags().stalled;
-                    live.status.tick(now, stalled_after);
-                    (live.status.flags().stalled != before).then(|| id.clone())
+                    let before = (live.status.flags().stalled, live.status.agent_state());
+                    let effects = live.status.tick(now, stalled_after);
+                    let after = (live.status.flags().stalled, live.status.agent_state());
+                    (after != before).then(|| (id.clone(), effects))
                 })
                 .collect();
-            for id in flipped {
-                state.changed(&id);
+            for (id, _) in &ticked {
+                state.changed(id);
+            }
+            drop(state);
+            for (id, effects) in ticked {
+                if effects.contains(&Effect::RecheckRebase) {
+                    self.request_recheck(&id);
+                }
             }
         }
     }

@@ -31,7 +31,7 @@ pub use plan::{
 };
 pub use session_title::{chosen_title, random_title};
 pub use stacking::{Retarget, retarget};
-pub use status::SessionStatus;
+pub use status::{ROOT_STOP_WAIT, SessionStatus, TAP_SETTLE};
 pub use subagent::{
     Subagent, SubagentMerge, SubagentOutcome, SubagentState, SubagentUsage, SubagentWorktree,
 };

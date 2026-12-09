@@ -11,6 +11,7 @@ The domain vocabulary (Session, Repo, Worktree, Landing, Preset, Guard, Trust…
 - Linux (other platforms are out of scope)
 - git ≥ 2.40
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude` on `PATH`), set up as you normally use it; `orch` uses your own `~/.claude` configuration
+- optionally, Google's Antigravity CLI (`agy` 1.5 on `PATH`) to run Sessions with `[agent] name = "agy"`. `orch` never writes `~/.gemini`: each launch passes `--settings` with orch's statusline, your Worktree as a trusted workspace and your own `permissions`, and `--add-dir <Worktree>/.orch-agy` with orch's hooks (kept out of git through `.git/info/exclude`). The Sandbox has no keyring, so a sandboxed agy Session needs agy's file token `~/.gemini/antigravity-cli/antigravity-oauth-token`; sign in once with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy` to create it. agy Sessions report their Agent state, take agy's own title, have Guards, follow their Preset ([Presets under agy](#presets-under-agy)) and show the context gauge with the tokens in context and the Conversation's output tokens (agy reports no cost, and its quota isn't shown as a rate-limit badge) ([ADR 0023](docs/adr/0023-agy-is-configured-per-launch.md)). Landing drafts an agy Session's message with a one-shot `agy -p` that sees only the diff against the Base branch, outside the Sandbox and without Guards, so it runs with `toolPermission: "strict"` and without your allow rules (your deny rules still apply), which should leave it unable to write or run commands, though it can still read (not yet verified on a real agy); agy keeps its prompt, diff included, in `~/.gemini/antigravity-cli/history.jsonl` ([ADR 0007](docs/adr/0007-drafts-fork-the-conversation.md)).
 - [`gh`](https://cli.github.com/), authenticated, for PR Landing and PR status
 - [bubblewrap](https://github.com/containers/bubblewrap) 0.5.0 or later (`bwrap` on `PATH`) with unprivileged user namespaces, for the Sandbox. On Ubuntu 24.04 and later, `kernel.apparmor_restrict_unprivileged_userns = 1` blocks them, so add an AppArmor profile for `bwrap`. `orch doctor` checks this.
 - a freedesktop notification daemon for desktop notifications (optional)
@@ -222,7 +223,7 @@ Per-Repo keys (valid in `[defaults]`, `[repos."<path>"]` and `.orchestrator.toml
 | `review_command` | Command shown when reviewing a Session; not allowed in `.orchestrator.toml` |
 | `sandbox` | The global switch: whether Presets that don't set `sandbox` themselves run in the Sandbox (default `true`); not allowed in `.orchestrator.toml` |
 | `[sandbox]` | `readable`, `writable` and `hidden` path lists for the [Sandbox](#sandbox); they append across layers, and a layer can't hold both this table and the `sandbox` switch |
-| `[agent]` | `name`: the Agent of new Sessions (default `claude`); a Session keeps its Agent when this changes |
+| `[agent]` | `name`: the Agent of new Sessions: `claude` (default), `pi` or `agy`; a Session keeps its Agent when this changes |
 | `[agents.<name>]` | `binary`, `args` for that Agent, e.g. `[agents.claude]`; read at every launch |
 | `[agents.<name>.env]` | Extra variables for that Agent, each `{ command = "..." }`; the Daemon runs the command at every launch, outside the Sandbox, and passes its output in (see [ADR 0015](docs/adr/0015-agent-env-comes-from-personal-commands.md)); not allowed in `.orchestrator.toml` |
 | `[presets.<name>]` | `mode`, `allow`, `deny`, `sandbox` (run the Agent in the Sandbox; default `true`) |
@@ -239,6 +240,31 @@ Per-Repo keys (valid in `[defaults]`, `[repos."<path>"]` and `.orchestrator.toml
 | `ORCH_PORT_BASE` | First port of the Session's block (see `ports`), e.g. `PORT=$((ORCH_PORT_BASE + 1))` |
 
 State lives in `~/.local/state/orchestrator/state.db`. Runtime sockets live under `$XDG_RUNTIME_DIR/orchestrator`.
+
+### Presets under agy
+
+agy has fewer modes than Claude, so each Preset `mode` launches, resumes and restarts agy as close as it gets:
+
+| `mode` | agy |
+| --- | --- |
+| `default`, or `inherit` (no mode) | no flag: agy's default mode |
+| `acceptEdits`, `dontAsk` | `--mode accept-edits`: file edits are approved, commands still ask |
+| `plan` | `--mode plan`: research and plan only |
+| `auto` | `--mode auto`; agy falls back to its default mode where the account can't use it |
+| `bypassPermissions` | `--dangerously-skip-permissions`; on accounts whose admin enforces review, commands still ask |
+
+A mode you switch to with Shift+Tab is kept when the Session resumes, as with Claude, unless the Preset is `inherit`. Under `bypassPermissions` the resumed agy keeps skipping permissions in that mode.
+
+`allow` and `deny` join your own `permissions` from `~/.gemini/antigravity-cli/settings.json` for that run (nothing is written there). Only command-prefix rules have a clean agy equivalent: `Bash(git status:*)` becomes `command(git status)`. Every other rule (`Bash`, an exact `Bash(npm test)`, `Read(…)`, `Edit(…)`, `WebFetch`, …) is left out, and the Daemon's log names it once per launch. So is every Preset rule when your own `permissions` (or its `allow`/`deny`) isn't the shape agy expects. agy's own permission policy still decides what a rule does: on an account whose admin enforces review, `allow` rules don't stop commands from asking.
+
+agy Sessions have the same Guards as Claude Sessions. A command, a file write or input typed into a running command (`send_command_input`) that hits one asks you in `orch` first; if you allow it, agy's own permissions then apply as usual, and if you deny it, agy's model reads `tool call denied by pre-tool hook: <reason>`.
+
+agy's Guards fail closed, which is stricter than Claude's. When `orch` can't answer (the Daemon is stopped, or doesn't answer in time), the call is **denied**; a Claude Session instead falls back to Claude's own permission prompt. A guarded call `orch` can't read (an unknown argument shape, or a hook payload it can't parse) is denied too, with a reason naming the tool. `orch` also refuses outright:
+
+- subagents on their own git branch (`Workspace: "branch"`, or an `invoke_subagent` that names no `share` or `inherit` workspace), since they would run outside the Worktree and its Guards; the model is told to use `share` or `inherit`;
+- `run_workflow`, `schedule` and `notebook_execution`, which run code `orch` can't see to check.
+
+One gap `orch` can't close: if agy can't run `orch` at all (e.g. it was removed from `PATH` or its binary moved), agy treats the failed hook as no answer and falls back to its own permissions.
 
 ### Sandbox
 

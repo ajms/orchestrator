@@ -38,13 +38,13 @@ pub(super) fn argv(program: &str, fork: &Fork) -> Argv {
 }
 
 pub(super) fn copy_conversation(profile: &Path, spec: &DraftSpec) -> io::Result<Option<Fork>> {
-    let Some(scratch) = &spec.scratch else {
+    let (Some(scratch), Some(conversation)) = (&spec.scratch, &spec.conversation) else {
         return Ok(None);
     };
     let Ok(sessions) = std::fs::canonicalize(profile).map(|profile| profile.join(SESSIONS)) else {
         return Ok(None);
     };
-    let suffix = format!("_{}.jsonl", spec.conversation.as_str());
+    let suffix = format!("_{}.jsonl", conversation.as_str());
     let canonical = std::fs::canonicalize(&spec.worktree).ok();
     let Some(live) = std::iter::once(spec.worktree.as_path())
         .chain(canonical.as_deref())

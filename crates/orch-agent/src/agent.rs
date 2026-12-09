@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use orch_core::{
     AgentEvent, ConversationId, PermissionMode, SessionId, SessionStatus, SubagentId,
@@ -12,6 +13,7 @@ pub struct ProfileRender<'a> {
     pub env: &'a [(String, String)],
     pub worktree: &'a Path,
     pub conversation: Option<&'a ConversationId>,
+    pub launch: &'a LaunchSpec,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -100,9 +102,23 @@ impl LaunchSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftSpec {
-    pub conversation: ConversationId,
+    pub conversation: Option<ConversationId>,
     pub worktree: PathBuf,
     pub scratch: Option<PathBuf>,
+    pub timeout: Duration,
+}
+
+impl DraftSpec {
+    pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(180);
+
+    pub fn new(conversation: Option<ConversationId>, worktree: impl Into<PathBuf>) -> Self {
+        Self {
+            conversation,
+            worktree: worktree.into(),
+            scratch: None,
+            timeout: Self::DEFAULT_TIMEOUT,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -110,6 +126,38 @@ pub struct DraftRun {
     pub argv: Argv,
     pub env: Vec<(String, String)>,
     pub pipe_base_diff: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunOutput {
+    pub status: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+impl RunOutput {
+    pub fn stdout_or_failure(&self, what: &str) -> Result<String, String> {
+        match self.status {
+            Some(0) => Ok(self.stdout.clone()),
+            _ => Err(format!("{what} failed: {}", self.stderr.trim())),
+        }
+    }
+}
+
+impl From<std::process::Output> for RunOutput {
+    fn from(output: std::process::Output) -> Self {
+        Self {
+            status: output.status.code(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftResult {
+    pub text: Result<String, String>,
+    pub cleanup: Option<Result<Argv, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -136,6 +184,9 @@ pub trait SubagentTranscripts: Send {
     fn follow(&mut self, payload: &str);
     fn locate(&self, subagent: &SubagentId) -> Option<PathBuf>;
     fn describe(&self, subagent: &SubagentId) -> Option<String>;
+    fn agent_type(&self, _subagent: &SubagentId) -> Option<String> {
+        None
+    }
     fn reader(&self) -> Box<dyn TranscriptReader>;
 }
 
@@ -184,6 +235,17 @@ pub trait AgentAdapter {
         Ok(None)
     }
 
+    fn draft_input(&self, input: &str) -> String {
+        input.into()
+    }
+
+    fn read_draft(&self, output: &RunOutput) -> DraftResult {
+        DraftResult {
+            text: output.stdout_or_failure("the Agent's draft"),
+            cleanup: None,
+        }
+    }
+
     fn map_hook(&self, _payload: &str) -> Result<Vec<AgentEvent>, PayloadError> {
         Ok(Vec::new())
     }
@@ -211,6 +273,15 @@ pub trait AgentAdapter {
         None
     }
 
+    fn launch_warnings(&self, _spec: &LaunchSpec) -> Vec<String> {
+        Vec::new()
+    }
+
+    /// A reason to deny a guarded call outright, without asking the Daemon.
+    fn guard_refusal(&self, _payload: &str) -> Option<String> {
+        None
+    }
+
     fn worktree_request(&self, _payload: &str) -> Option<WorktreeRequest> {
         None
     }
@@ -235,6 +306,11 @@ pub trait AgentAdapter {
     }
 
     fn prepare(&self, _lookup: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+        Ok(())
+    }
+
+    /// Checks what a sandboxed launch needs on the host before the Holder spawns.
+    fn prepare_sandbox(&self, _lookup: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
         Ok(())
     }
 

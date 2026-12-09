@@ -26,6 +26,10 @@ impl Preset {
         }
     }
 
+    pub fn resume_mode(&self, observed: Option<PermissionMode>) -> Option<PermissionMode> {
+        self.mode.and(observed.or(self.mode))
+    }
+
     pub fn sandboxed(&self) -> bool {
         self.sandbox.unwrap_or(true)
     }

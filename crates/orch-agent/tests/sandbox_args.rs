@@ -577,3 +577,15 @@ fn a_parent_and_its_child_cannot_write_to_each_others_worktree() {
         assert!(find(args, &["--ro-bind", REPO, REPO]).is_some());
     }
 }
+
+#[test]
+fn an_agents_carve_out_in_the_worktree_is_read_only_there_and_made_as_a_dir() {
+    let needs = SandboxNeeds {
+        worktree_carve_outs: vec![".agent-hooks".into()],
+        ..needs()
+    };
+    let hooks = format!("{WORKTREE}/.agent-hooks");
+    let args = sandbox_args(&layout(), &needs);
+    assert!(at(&args, &carved(&hooks)) > at(&args, &writable(WORKTREE)));
+    assert!(sandbox_carve_outs(&layout(), &needs).contains(&(hooks.into(), Placeholder::Dir)));
+}

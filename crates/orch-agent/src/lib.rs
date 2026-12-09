@@ -1,6 +1,8 @@
 mod agent;
+mod agy;
 mod bounded;
 mod claude;
+mod failure;
 mod guard;
 mod key_argument;
 mod lines;
@@ -13,11 +15,16 @@ mod sandbox_failure;
 mod shell;
 
 pub use agent::{
-    AgentAdapter, Argv, Capabilities, DraftRun, DraftSpec, LaunchSpec, PayloadError, ProfileRender,
-    SubagentTranscripts, TitleWatch, TranscriptRead, TranscriptReader, WorktreeRequest,
+    AgentAdapter, Argv, Capabilities, DraftResult, DraftRun, DraftSpec, LaunchSpec, PayloadError,
+    ProfileRender, RunOutput, SubagentTranscripts, TitleWatch, TranscriptRead, TranscriptReader,
+    WorktreeRequest,
 };
+pub use agy::{AGY, Agy};
 pub use claude::{CLAUDE, ClaudeCode, mode_from_name, mode_name};
-pub use guard::{GuardAnswer, GuardContext, GuardDecision, GuardHit, GuardKind, evaluate_guard};
+pub use guard::{
+    GUARD_HOOK_TIMEOUT, GUARD_WAIT, GuardAnswer, GuardContext, GuardDecision, GuardHit, GuardKind,
+    evaluate_guard,
+};
 pub use pi::{PI, Pi, pi_session_dir_name};
 pub use preset::{INHERIT, Preset, PresetSelection, Presets, ReservedPresetName, UnknownPreset};
 pub use registry::{AGENTS, Adapter, adapter_named, implied_agent};

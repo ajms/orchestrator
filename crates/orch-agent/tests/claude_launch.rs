@@ -1,4 +1,4 @@
-use orch_agent::{AgentAdapter, ClaudeCode, DraftSpec, LaunchSpec, Preset, Presets};
+use orch_agent::{AgentAdapter, ClaudeCode, DraftSpec, GUARD_WAIT, LaunchSpec, Preset, Presets};
 use orch_core::{ConversationId, PermissionMode, SessionId};
 use serde_json::Value;
 
@@ -20,11 +20,7 @@ fn settings(args: &[String]) -> Value {
 
 #[test]
 fn a_draft_reads_conversations_from_the_agent_profile() {
-    let spec = DraftSpec {
-        conversation: ConversationId("c1".into()),
-        worktree: "/tree".into(),
-        scratch: None,
-    };
+    let spec = DraftSpec::new(Some(ConversationId("c1".into())), "/tree");
     let lookup = |key: &str| (key == "HOME").then(|| "/home/dev".to_string());
     let run = ClaudeCode::default()
         .draft(&spec, &lookup)
@@ -87,7 +83,10 @@ fn guard_hook_waits_for_the_users_answer_instead_of_timing_out() {
     let timeout = settings["hooks"]["PreToolUse"][0]["hooks"][0]["timeout"]
         .as_u64()
         .unwrap();
-    assert!(timeout >= 24 * 60 * 60, "timeout {timeout}s");
+    assert!(
+        timeout > GUARD_WAIT.as_secs(),
+        "Claude gives up on orch's Guard after {timeout}s, before orch does"
+    );
 }
 
 #[test]
@@ -187,11 +186,10 @@ fn resume_comes_back_in_the_given_mode_rather_than_the_presets() {
 
 #[test]
 fn draft_forks_the_conversation_in_print_mode_without_our_hooks() {
-    let spec = DraftSpec {
-        conversation: conversation(),
-        worktree: "/repos/app/.orchestrator/worktrees/fix".into(),
-        scratch: None,
-    };
+    let spec = DraftSpec::new(
+        Some(conversation()),
+        "/repos/app/.orchestrator/worktrees/fix",
+    );
     assert!(!ClaudeCode::default().needs_draft_scratch());
     let run = ClaudeCode::default()
         .draft(&spec, &|_| None)
