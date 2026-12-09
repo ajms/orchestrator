@@ -1,7 +1,6 @@
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::Path;
 
-use orch_agent::{AgentAdapter, Agy, ProfileRender};
+use orch_agent::{AgentAdapter, Agy, LaunchSpec, Preset, ProfileRender};
 use orch_core::{AgentEvent, ConversationId, FailureKind, SessionId};
 use serde_json::{Value, json};
 
@@ -16,8 +15,15 @@ fn fixture(kind: &str, name: &str) -> String {
     .unwrap()
 }
 
-fn hook(name: &str) -> Vec<AgentEvent> {
+fn hook_and_cwd(name: &str) -> Vec<AgentEvent> {
     Agy::default().map_hook(&fixture("hooks", name)).unwrap()
+}
+
+fn hook(name: &str) -> Vec<AgentEvent> {
+    hook_and_cwd(name)
+        .into_iter()
+        .filter(|event| !matches!(event, AgentEvent::RunningIn { .. }))
+        .collect()
 }
 
 fn tap(name: &str) -> Vec<AgentEvent> {
@@ -79,20 +85,16 @@ fn a_subagents_hooks_report_nothing_yet() {
 }
 
 #[test]
-fn agy_running_outside_its_worktree_fails_every_hook_with_where_it_runs() {
-    assert_eq!(hook("session-start-in-worktree"), vec![conversation(ROOT)]);
-    for name in [
-        "session-start-outside-worktree",
-        "pre-tool-use-outside-worktree",
+fn every_root_hook_first_reports_where_agy_runs() {
+    for (name, cwd) in [
+        ("session-start-in-worktree", "<probe>/ws1"),
+        ("pre-tool-use", "<probe>/ws1"),
+        ("session-start-outside-worktree", "<probe>/extra"),
+        ("pre-tool-use-outside-worktree", "<probe>/extra"),
     ] {
         assert_eq!(
-            hook(name),
-            vec![AgentEvent::Failed {
-                kind: FailureKind::OutsideWorktree {
-                    cwd: "<probe>/extra".into(),
-                    worktree: "<probe>/ws1".into(),
-                },
-            }],
+            hook_and_cwd(name).first(),
+            Some(&AgentEvent::RunningIn { cwd: cwd.into() }),
             "{name}"
         );
     }
@@ -123,7 +125,10 @@ fn taps_report_what_no_hook_sees() {
             "permission",
             vec![conversation(ROOT), AgentEvent::PermissionRequested],
         ),
-        ("question", vec![conversation(ROOT)]),
+        (
+            "question",
+            vec![conversation(ROOT), AgentEvent::PromptSubmitted],
+        ),
         ("idle", vec![conversation(ROOT), AgentEvent::TurnEnded]),
         (
             "titled",
@@ -142,6 +147,11 @@ fn taps_report_what_no_hook_sees() {
 }
 
 #[test]
+fn a_malformed_tap_is_an_error() {
+    assert!(Agy::default().map_tap("{").is_err());
+}
+
+#[test]
 fn agy_idle_while_its_subagent_runs_has_not_ended_the_turn() {
     let parent = "d5510a79-bb8d-4e04-b508-2c4aeb339d4c";
     assert_eq!(
@@ -151,88 +161,44 @@ fn agy_idle_while_its_subagent_runs_has_not_ended_the_turn() {
     assert_eq!(tap("subagent-idle"), vec![conversation(parent)]);
 }
 
-struct Repo {
-    _dir: tempfile::TempDir,
-    worktree: PathBuf,
-}
+struct Worktree(tempfile::TempDir);
 
-fn git(dir: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "git {args:?}: {output:?}");
-    String::from_utf8(output.stdout).unwrap()
-}
-
-impl Repo {
+impl Worktree {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let main = dir.path().join("app");
-        std::fs::create_dir(&main).unwrap();
-        git(&main, &["init", "-q", "-b", "main"]);
-        git(
-            &main,
-            &[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.com",
-                "commit",
-                "-q",
-                "--allow-empty",
-                "-m",
-                "init",
-            ],
-        );
-        let worktree = main.join(".orchestrator/worktrees/fix");
-        git(
-            &main,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "-b",
-                "orch/fix",
-                worktree.to_str().unwrap(),
-            ],
-        );
-        Self {
-            _dir: dir,
-            worktree,
-        }
+        Self(tempfile::tempdir().unwrap())
     }
 
     fn render(&self) -> Result<(), String> {
         let render = ProfileRender {
             env: &[],
-            worktree: &self.worktree,
+            worktree: self.0.path(),
             conversation: None,
-            session: &SessionId(SESSION.into()),
-            orch_program: "/opt/orch/bin/orch",
+            launch: &LaunchSpec::new(
+                SessionId(SESSION.into()),
+                "/opt/orch/bin/orch",
+                Preset::inherit(),
+            ),
         };
         Agy::default().render_profile(&|_| None, &render)
     }
 
     fn hooks_file(&self) -> Value {
-        let path = self.worktree.join(".orch-agy/.agents/hooks.json");
+        let path = self.0.path().join(".orch-agy/.agents/hooks.json");
         serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
     }
 }
 
 #[test]
 fn every_hook_event_runs_orch_hook_for_the_session() {
-    let repo = Repo::new();
-    repo.render().unwrap();
+    let worktree = Worktree::new();
+    worktree.render().unwrap();
     let orch = json!([{
         "type": "command",
         "command": format!("'/opt/orch/bin/orch' hook --agent agy --session '{SESSION}'"),
     }]);
     let per_tool = json!([{"matcher": "*", "hooks": orch}]);
     assert_eq!(
-        repo.hooks_file(),
+        worktree.hooks_file(),
         json!({"orch": {
             "SessionStart": orch,
             "PreInvocation": orch,
@@ -241,31 +207,5 @@ fn every_hook_event_runs_orch_hook_for_the_session() {
             "PreToolUse": per_tool,
             "PostToolUse": per_tool,
         }})
-    );
-}
-
-#[test]
-fn the_hooks_dir_never_shows_in_git_status_and_is_excluded_once() {
-    let repo = Repo::new();
-    repo.render().unwrap();
-    repo.render().unwrap();
-    assert_eq!(git(&repo.worktree, &["status", "--porcelain"]), "");
-    let exclude = git(
-        &repo.worktree,
-        &[
-            "rev-parse",
-            "--path-format=absolute",
-            "--git-path",
-            "info/exclude",
-        ],
-    );
-    let entries = std::fs::read_to_string(exclude.trim()).unwrap();
-    assert_eq!(
-        entries
-            .lines()
-            .filter(|line| *line == "/.orch-agy/")
-            .count(),
-        1,
-        "{entries}"
     );
 }

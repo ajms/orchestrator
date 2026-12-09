@@ -298,6 +298,7 @@ impl Daemon {
                         transcripts.follow(&payload);
                     }
                     let events = adapter.map_hook(&payload).unwrap_or_default();
+                    let events = in_worktree(events, &live.record.worktree);
                     let effects = observe(
                         live,
                         &events,
@@ -423,13 +424,10 @@ fn observe(
             AgentEvent::ConversationChanged { id } => conversations.push(id.clone()),
             AgentEvent::UsageSample(sample) => usage.push(sample.clone()),
             AgentEvent::TitleChanged { title } => retitle(live, title),
-            AgentEvent::Failed {
-                kind: FailureKind::OutsideWorktree { cwd, worktree },
-            } => {
-                live.last_error = Some(format!(
-                    "The Agent runs in {cwd}, not in its Worktree {worktree}; \
-                     a workspace in its args likely sorts before the Worktree"
-                ));
+            AgentEvent::Failed { kind } => {
+                if let Some(message) = kind.message() {
+                    live.last_error = Some(message);
+                }
             }
             _ => {}
         }
@@ -439,6 +437,30 @@ fn observe(
         });
     }
     effects
+}
+
+fn in_worktree(events: Vec<AgentEvent>, worktree: &Path) -> Vec<AgentEvent> {
+    let same = |cwd: &Path| {
+        cwd == worktree
+            || cwd.canonicalize().is_ok_and(|cwd| {
+                worktree
+                    .canonicalize()
+                    .is_ok_and(|worktree| cwd == worktree)
+            })
+    };
+    let outside = events.iter().find_map(|event| match event {
+        AgentEvent::RunningIn { cwd } if !same(cwd) => Some(cwd.clone()),
+        _ => None,
+    });
+    match outside {
+        Some(cwd) => vec![AgentEvent::Failed {
+            kind: FailureKind::OutsideWorktree {
+                cwd,
+                worktree: worktree.to_path_buf(),
+            },
+        }],
+        None => events,
+    }
 }
 
 fn retitle(live: &mut Live, title: &str) {

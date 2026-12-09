@@ -231,11 +231,6 @@ fn without_a_user_statusline_orch_prints_its_own() {
 }
 
 #[test]
-fn a_malformed_tap_is_an_error() {
-    assert!(Agy::default().map_tap("{").is_err());
-}
-
-#[test]
 fn the_sandbox_lets_agy_keep_its_state_but_not_change_its_config() {
     let home = Home::with_settings("{}");
     let needs = home.agy().sandbox_needs(&no_env);
@@ -257,7 +252,6 @@ fn the_sandbox_lets_agy_keep_its_state_but_not_change_its_config() {
             ".local/bin",
         ])
     );
-    assert_eq!(needs.worktree_carve_outs, [PathBuf::from(".orch-agy")]);
     assert!(needs.env.is_empty(), "{:?}", needs.env);
     assert!(needs.hidden.is_empty() && needs.projected.is_empty());
 }

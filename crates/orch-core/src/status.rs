@@ -1,12 +1,14 @@
 use std::time::{Duration, Instant};
 
-use crate::agent_state::event_sets_state;
+use crate::agent_state::state_after;
 use crate::flags::{Attention, ChecksState, Effect, Flags, PrState, PrStatus, ReviewDecision};
 use crate::gate::{DiscardPlan, GateRefusal, agent_settled};
 use crate::{
     AgentEvent, AgentState, ConversationId, InvalidTransition, Observation, PermissionMode, Phase,
     PhaseEvent, Subagent, SubagentId, SubagentOutcome, SubagentState, UsageSample,
 };
+
+pub const TAP_SETTLE: Duration = Duration::from_secs(1);
 
 type PrCondition = fn(&PrStatus) -> bool;
 
@@ -24,7 +26,15 @@ pub struct SessionStatus {
     usage: Option<UsageSample>,
     subagents: Vec<Subagent>,
     raised: Vec<Attention>,
-    tap_needs_input: bool,
+    tap_raised: bool,
+    settling_since: Option<Instant>,
+    held_tap: Option<AgentEvent>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Source {
+    Observed,
+    Tapped,
 }
 
 impl Default for SessionStatus {
@@ -48,7 +58,9 @@ impl SessionStatus {
             usage: None,
             subagents: Vec::new(),
             raised: Vec::new(),
-            tap_needs_input: false,
+            tap_raised: false,
+            settling_since: None,
+            held_tap: None,
         }
     }
 
@@ -139,6 +151,47 @@ impl SessionStatus {
     }
 
     pub fn observe(&mut self, observation: Observation, at: Instant) -> Vec<Effect> {
+        self.apply(observation, at, Source::Observed)
+    }
+
+    pub fn observe_tap(&mut self, event: AgentEvent, at: Instant) -> Vec<Effect> {
+        if !self.phase.is_live() || !self.agent_process_alive {
+            return Vec::new();
+        }
+        if state_after(&event).is_none() {
+            self.record(&event, at);
+            return Vec::new();
+        }
+        let settling = self
+            .settling_since
+            .is_some_and(|since| at < since + TAP_SETTLE);
+        self.held_tap = None;
+        match self.tap_allowed(event) {
+            Some(event) if settling => {
+                self.held_tap = Some(event);
+                Vec::new()
+            }
+            Some(event) => self.apply(Observation::Agent(event), at, Source::Tapped),
+            None => Vec::new(),
+        }
+    }
+
+    fn tap_allowed(&self, event: AgentEvent) -> Option<AgentEvent> {
+        let state = self.agent_state.unwrap_or(AgentState::Starting);
+        match (&event, state) {
+            (AgentEvent::PermissionRequested, AgentState::Working) => Some(event),
+            (AgentEvent::PromptSubmitted, AgentState::NeedsInput | AgentState::Idle)
+                if self.tap_raised =>
+            {
+                Some(event)
+            }
+            (AgentEvent::TurnEnded, AgentState::Starting) => Some(AgentEvent::SessionStarted),
+            (AgentEvent::TurnEnded, AgentState::Working | AgentState::NeedsInput) => Some(event),
+            _ => None,
+        }
+    }
+
+    fn apply(&mut self, observation: Observation, at: Instant, source: Source) -> Vec<Effect> {
         if !self.phase.is_live() {
             return Vec::new();
         }
@@ -147,9 +200,6 @@ impl SessionStatus {
             Observation::Exited { .. } => self.agent_process_alive = false,
             _ if !self.agent_process_alive => return Vec::new(),
             _ => {}
-        }
-        if !matches!(&observation, Observation::Agent(event) if !event_sets_state(event)) {
-            self.tap_needs_input = false;
         }
         if !matches!(observation, Observation::Agent(AgentEvent::UsageSample(_))) {
             self.last_activity = Some(at);
@@ -165,10 +215,22 @@ impl SessionStatus {
             .unwrap_or(AgentState::Starting)
             .after(&observation, self.observed);
         self.agent_state = Some(after);
+        let changed = before != Some(after);
+        let sets_state = match &observation {
+            Observation::Agent(event) => state_after(event).is_some(),
+            Observation::UserInput => changed,
+            _ => true,
+        };
+        if sets_state {
+            self.tap_raised = source == Source::Tapped;
+        }
+        if changed && source == Source::Observed {
+            self.settling_since = Some(at);
+        }
 
         let turn_ended = observation == Observation::Agent(AgentEvent::TurnEnded);
         let attention = match after {
-            _ if before == Some(after) => None,
+            _ if !changed => None,
             AgentState::NeedsInput => Some(Attention::NeedsInput),
             AgentState::Errored => Some(Attention::Errored),
             AgentState::Idle if turn_ended => Some(Attention::TurnEnded),
@@ -183,40 +245,24 @@ impl SessionStatus {
         }
     }
 
-    pub fn observe_tap(&mut self, event: AgentEvent, at: Instant) -> Vec<Effect> {
-        if !self.phase.is_live() || !self.agent_process_alive {
-            return Vec::new();
-        }
-        if !event_sets_state(&event) {
-            self.record(&event, at);
-            return Vec::new();
-        }
-        let state = self.agent_state.unwrap_or(AgentState::Starting);
-        let allowed = match (&event, state) {
-            (AgentEvent::PermissionRequested, AgentState::Working) => Some(event),
-            (AgentEvent::PromptSubmitted, AgentState::NeedsInput) if self.tap_needs_input => {
-                Some(event)
+    pub fn tick(&mut self, now: Instant, stalled_after: Duration) -> Vec<Effect> {
+        let settled = self
+            .settling_since
+            .is_none_or(|since| now >= since + TAP_SETTLE);
+        let effects = match self.held_tap.take() {
+            Some(event) if settled => self.observe_tap(event, now),
+            held => {
+                self.held_tap = held;
+                Vec::new()
             }
-            (AgentEvent::TurnEnded, AgentState::Starting) => Some(AgentEvent::SessionStarted),
-            (AgentEvent::TurnEnded, AgentState::Working | AgentState::NeedsInput) => Some(event),
-            _ => None,
         };
-        let Some(event) = allowed else {
-            return Vec::new();
-        };
-        let needs_input = event == AgentEvent::PermissionRequested;
-        let effects = self.observe(Observation::Agent(event), at);
-        self.tap_needs_input = needs_input;
-        effects
-    }
-
-    pub fn tick(&mut self, now: Instant, stalled_after: Duration) {
         let quiet_for = self
             .last_activity
             .map_or(Duration::ZERO, |last| now.saturating_duration_since(last));
         if self.agent_state == Some(AgentState::Working) && quiet_for >= stalled_after {
             self.flags.stalled = true;
         }
+        effects
     }
 
     pub fn is_watched(&self) -> bool {

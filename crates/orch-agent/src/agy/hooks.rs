@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use orch_core::{AgentEvent, ConversationId, FailureKind};
+use orch_core::{AgentEvent, ConversationId};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
@@ -66,10 +66,12 @@ pub(super) fn map_hook(payload: &str) -> Result<Vec<AgentEvent>, crate::PayloadE
     if hook.conversation_id != hook.root_conversation_id {
         return Ok(vec![]);
     }
-    if let Some(kind) = outside_worktree(&hook.workspace_paths) {
-        return Ok(vec![AgentEvent::Failed { kind }]);
-    }
-    Ok(match hook.event {
+    let cwd = hook
+        .workspace_paths
+        .into_iter()
+        .next()
+        .map(|cwd| AgentEvent::RunningIn { cwd: cwd.into() });
+    let events = match hook.event {
         Event::SessionStart => vec![AgentEvent::ConversationChanged {
             id: ConversationId(hook.conversation_id),
         }],
@@ -96,18 +98,8 @@ pub(super) fn map_hook(payload: &str) -> Result<Vec<AgentEvent>, crate::PayloadE
             fully_idle: true, ..
         } => vec![AgentEvent::TurnEnded],
         _ => vec![],
-    })
-}
-
-fn outside_worktree(workspaces: &[String]) -> Option<FailureKind> {
-    let worktree = workspaces
-        .iter()
-        .find_map(|path| path.strip_suffix(&format!("/{HOOKS_DIR}")))?;
-    let cwd = workspaces.first()?;
-    (cwd != worktree).then(|| FailureKind::OutsideWorktree {
-        cwd: cwd.clone(),
-        worktree: worktree.into(),
-    })
+    };
+    Ok(cwd.into_iter().chain(events).collect())
 }
 
 pub(super) fn hooks_file(orch_program: &str, session: &str) -> Value {

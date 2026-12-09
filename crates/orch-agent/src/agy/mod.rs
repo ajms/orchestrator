@@ -118,11 +118,7 @@ impl AgentAdapter for Agy {
         _lookup: &dyn Fn(&str) -> Option<String>,
         render: &ProfileRender<'_>,
     ) -> Result<(), String> {
-        let excluded = format!("/{}/", hooks::HOOKS_DIR);
-        orch_git::Repo::open(render.worktree)
-            .and_then(|repo| repo.exclude(&excluded))
-            .map_err(|err| format!("excluding agy's hooks dir from git: {err}"))?;
-        let file = hooks::hooks_file(render.orch_program, render.session.as_str());
+        let file = hooks::hooks_file(&render.launch.orch_program, render.launch.session.as_str());
         hooks::write_hooks(render.worktree, &file)
             .map_err(|err| format!("writing agy's hooks dir: {err}"))
     }

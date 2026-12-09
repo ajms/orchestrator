@@ -3,10 +3,17 @@ mod common;
 use std::time::{Duration, Instant};
 
 use common::*;
-use orch_core::{AgentEvent, AgentState, Attention, ConversationId, FailureKind, SessionStatus};
+use orch_core::{
+    AgentEvent, AgentState, Attention, ConversationId, Effect, FailureKind, Observation,
+    SessionStatus, TAP_SETTLE,
+};
 
 fn tap(status: &mut SessionStatus, event: AgentEvent) {
-    status.observe_tap(event, Instant::now());
+    status.observe_tap(event, Instant::now() + 2 * TAP_SETTLE);
+}
+
+fn ms(millis: u64) -> Duration {
+    Duration::from_millis(millis)
 }
 
 fn errored_session() -> SessionStatus {
@@ -110,4 +117,140 @@ fn taps_that_change_no_state_are_not_activity_so_a_hung_turn_still_stalls() {
     status.tick(start + stall + Duration::from_secs(1), stall);
     assert!(status.flags().stalled);
     assert_eq!(status.conversation(), Some(&ConversationId("c1".into())));
+}
+
+struct Race {
+    status: SessionStatus,
+    hooked_at: Instant,
+}
+
+impl Race {
+    fn after_a_new_prompt() -> Self {
+        let mut status = idle_session();
+        status.flag_needs_rebase();
+        let hooked_at = Instant::now();
+        status.observe(Observation::Agent(AgentEvent::PromptSubmitted), hooked_at);
+        status.take_attention();
+        Race { status, hooked_at }
+    }
+
+    fn after_answering_a_permission_prompt() -> Self {
+        let mut status = working_session();
+        tap(&mut status, AgentEvent::PermissionRequested);
+        let hooked_at = Instant::now() + 3 * TAP_SETTLE;
+        status.observe(Observation::UserInput, hooked_at);
+        status.take_attention();
+        Race { status, hooked_at }
+    }
+
+    fn tap(&mut self, event: AgentEvent, after: Duration) -> Vec<Effect> {
+        self.status.observe_tap(event, self.hooked_at + after)
+    }
+
+    fn settle(&mut self) -> Vec<Effect> {
+        self.status
+            .tick(self.hooked_at + 2 * TAP_SETTLE, Duration::MAX)
+    }
+}
+
+struct RaceCase {
+    case: &'static str,
+    race: fn() -> Race,
+    tap: AgentEvent,
+    if_real: (AgentState, Attention),
+}
+
+const RACES: [RaceCase; 2] = [
+    RaceCase {
+        case: "idle after a new prompt",
+        race: Race::after_a_new_prompt,
+        tap: AgentEvent::TurnEnded,
+        if_real: (AgentState::Idle, Attention::TurnEnded),
+    },
+    RaceCase {
+        case: "a permission prompt after the user answered one",
+        race: Race::after_answering_a_permission_prompt,
+        tap: AgentEvent::PermissionRequested,
+        if_real: (AgentState::NeedsInput, Attention::NeedsInput),
+    },
+];
+
+#[test]
+fn a_stale_tap_right_after_a_newer_signal_is_dropped_when_agy_reports_work() {
+    for RaceCase {
+        case, race, tap, ..
+    } in RACES
+    {
+        let mut race = race();
+        let mut effects = race.tap(tap, ms(100));
+        effects.extend(race.tap(AgentEvent::PromptSubmitted, ms(400)));
+        effects.extend(race.settle());
+        assert_eq!(
+            race.status.agent_state(),
+            Some(AgentState::Working),
+            "{case}"
+        );
+        assert_eq!(race.status.take_attention(), vec![], "{case}");
+        assert_eq!(effects, vec![], "{case}");
+    }
+}
+
+#[test]
+fn a_stale_tap_too_late_for_the_window_is_undone_by_the_next_working_tap() {
+    for RaceCase {
+        case, race, tap, ..
+    } in RACES
+    {
+        let mut race = race();
+        race.tap(tap, 2 * TAP_SETTLE);
+        race.tap(AgentEvent::PromptSubmitted, 3 * TAP_SETTLE);
+        assert_eq!(
+            race.status.agent_state(),
+            Some(AgentState::Working),
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_real_change_right_after_a_newer_signal_applies_once_the_window_closes() {
+    for RaceCase {
+        case,
+        race,
+        tap,
+        if_real: (state, attention),
+    } in RACES
+    {
+        let mut race = race();
+        assert_eq!(race.tap(tap, ms(100)), vec![], "{case}");
+        assert_eq!(
+            race.status.agent_state(),
+            Some(AgentState::Working),
+            "{case}"
+        );
+        race.settle();
+        assert_eq!(race.status.agent_state(), Some(state), "{case}");
+        assert_eq!(race.status.take_attention(), vec![attention], "{case}");
+    }
+}
+
+#[test]
+fn a_turn_ended_by_esc_right_after_a_prompt_rechecks_the_rebase() {
+    let mut race = Race::after_a_new_prompt();
+    race.tap(AgentEvent::TurnEnded, ms(100));
+    assert_eq!(race.settle(), vec![Effect::RecheckRebase]);
+}
+
+#[test]
+fn a_held_tap_that_a_hook_overtook_changes_nothing() {
+    let mut race = Race::after_a_new_prompt();
+    race.tap(AgentEvent::PermissionRequested, ms(100));
+    race.status.observe(
+        Observation::Agent(AgentEvent::TurnEnded),
+        race.hooked_at + ms(200),
+    );
+    race.status.take_attention();
+    race.settle();
+    assert_eq!(race.status.agent_state(), Some(AgentState::Idle));
+    assert_eq!(race.status.take_attention(), vec![]);
 }

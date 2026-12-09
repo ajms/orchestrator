@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use crate::SubagentOutcome;
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
@@ -66,8 +68,22 @@ pub enum FailureKind {
     InvalidRequest,
     Server,
     MaxOutputTokens,
-    OutsideWorktree { cwd: String, worktree: String },
+    OutsideWorktree { cwd: PathBuf, worktree: PathBuf },
     Other(String),
+}
+
+impl FailureKind {
+    pub fn message(&self) -> Option<String> {
+        match self {
+            FailureKind::OutsideWorktree { cwd, worktree } => Some(format!(
+                "The Agent runs in {}, not in its Worktree {}; \
+                 a dir its args add likely took the Worktree's place",
+                cwd.display(),
+                worktree.display()
+            )),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -131,6 +147,9 @@ pub enum AgentEvent {
         tool: String,
         input_json: String,
         cwd: Option<String>,
+    },
+    RunningIn {
+        cwd: PathBuf,
     },
 }
 

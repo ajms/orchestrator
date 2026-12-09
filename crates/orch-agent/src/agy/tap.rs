@@ -32,7 +32,7 @@ pub(super) fn map_tap(payload: &str) -> Result<Vec<AgentEvent>, PayloadError> {
         .any(|subagent| subagent.status.as_deref() == Some("running"));
     let state = match tap.agent_state.as_deref().unwrap_or_default() {
         _ if tap.tool_confirmation_pending == Some(true) => Some(AgentEvent::PermissionRequested),
-        "working" => Some(AgentEvent::PromptSubmitted),
+        "working" | "tool_use" => Some(AgentEvent::PromptSubmitted),
         "idle" if !subagent_runs => Some(AgentEvent::TurnEnded),
         _ => None,
     };

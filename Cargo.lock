@@ -1215,7 +1215,6 @@ version = "0.22.0"
 dependencies = [
  "nix 0.30.1",
  "orch-core",
- "orch-git",
  "serde",
  "serde_json",
  "tempfile",

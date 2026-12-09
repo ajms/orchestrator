@@ -86,19 +86,40 @@ async fn an_agy_session_resumes_the_conversation_its_statusline_last_reported() 
     assert!(!pane.text().contains("arg> -i"));
 }
 
-fn fixture(kind: &str, name: &str) -> String {
-    let fixtures = concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../orch-agent/tests/fixtures/agy"
-    );
-    std::fs::read_to_string(format!("{fixtures}/{kind}s/{name}.json")).unwrap()
+#[derive(Clone, Copy)]
+enum Report {
+    Hook,
+    Tap,
 }
 
-fn report(env: &Env, id: &orch_core::SessionId, kind: &str, name: &str) {
+impl Report {
+    fn command(self) -> &'static str {
+        match self {
+            Report::Hook => "hook",
+            Report::Tap => "tap",
+        }
+    }
+
+    fn fixture(self, name: &str) -> String {
+        let dir = match self {
+            Report::Hook => "hooks",
+            Report::Tap => "taps",
+        };
+        std::fs::read_to_string(format!(
+            "{}/../orch-agent/tests/fixtures/agy/{dir}/{name}.json",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+    }
+}
+
+const PROBE_WORKTREE: &str = "<probe>/ws1";
+
+fn report(env: &Env, id: &orch_core::SessionId, via: Report, payload: &str) {
     use std::io::Write;
     let mut child = env
         .orch()
-        .args([kind, "--agent", "agy", "--session", id.as_str()])
+        .args([via.command(), "--agent", "agy", "--session", id.as_str()])
         .env("ORCH_HOLDER_SOCKET", env.holder_socket(id))
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
@@ -108,14 +129,13 @@ fn report(env: &Env, id: &orch_core::SessionId, kind: &str, name: &str) {
         .stdin
         .take()
         .unwrap()
-        .write_all(fixture(kind, name).as_bytes())
+        .write_all(payload.as_bytes())
         .unwrap();
     assert!(child.wait().unwrap().success());
 }
 
 #[tokio::test]
-async fn an_agy_permission_prompt_only_its_statusline_shows_needs_input_until_a_hook_reports_work()
-{
+async fn what_only_agys_statusline_shows_reaches_the_session_even_right_after_a_hook() {
     let env = agy_env();
     signed_in(&env);
     let _daemon = env.start_daemon().await;
@@ -133,28 +153,39 @@ async fn an_agy_permission_prompt_only_its_statusline_shows_needs_input_until_a_
         .output()
         .unwrap();
     assert_eq!(String::from_utf8_lossy(&status.stdout), "");
+    let worktree = view.worktree.to_str().unwrap();
+    let reported = |via: Report, name: &str| {
+        report(
+            &env,
+            &id,
+            via,
+            &via.fixture(name).replace(PROBE_WORKTREE, worktree),
+        );
+    };
 
     let steps = [
-        ("hook", "pre-invocation", State::Working),
-        ("tap", "permission", State::NeedsInput),
-        ("hook", "post-tool-use", State::Working),
-        ("hook", "stop", State::Idle),
+        (Report::Hook, "pre-invocation", State::Working),
+        (Report::Tap, "permission", State::NeedsInput),
+        (Report::Hook, "post-tool-use", State::Working),
+        (Report::Tap, "idle", State::Idle),
+        (Report::Hook, "pre-invocation", State::Working),
+        (Report::Hook, "stop", State::Idle),
     ];
-    for (kind, name, state) in steps {
-        report(&env, &id, kind, name);
+    for (via, name, state) in steps {
+        reported(via, name);
         client
             .until(&id, name, |view| view.agent_state == Some(state))
             .await;
     }
 
-    report(&env, &id, "tap", "titled");
+    reported(Report::Tap, "titled");
     client
         .until(&id, "agy's title", |view| {
             view.title.as_deref() == Some("Reply With Ok")
         })
         .await;
-    report(&env, &id, "tap", "working");
-    report(&env, &id, "tap", "subagent-idle");
+    reported(Report::Tap, "working");
+    reported(Report::Tap, "subagent-idle");
     let later = client
         .until(&id, "the later tap", |view| {
             view.conversation.as_deref() == Some("d5510a79-bb8d-4e04-b508-2c4aeb339d4c")
@@ -179,14 +210,17 @@ async fn an_agy_session_running_outside_its_worktree_is_errored_with_where_it_ru
         .until(&id, "running", |view| view.holder_pid.is_some())
         .await;
 
-    report(&env, &id, "hook", "session-start-outside-worktree");
+    let probe = Report::Hook;
+    report(&env, &id, probe, &probe.fixture("session-start"));
     let view = client
         .until(&id, "Errored", |view| {
             view.agent_state == Some(State::Errored)
         })
         .await;
     let error = view.error.unwrap_or_default();
-    assert!(error.contains("<probe>/extra"), "{error}");
+    assert!(error.contains(PROBE_WORKTREE), "{error}");
+    assert!(error.contains(view.worktree.to_str().unwrap()), "{error}");
+    assert_eq!(view.conversation, None);
 }
 
 #[tokio::test]

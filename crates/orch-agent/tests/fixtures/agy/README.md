@@ -19,7 +19,7 @@ Derived, not recorded:
 
 ## `hooks/`
 
-What agy sends to `orch hook --agent agy`: the `payload` of lines in `hooks-one-per-event.jsonl` (line numbers in brackets). The probe loaded its hooks from a workspace `.agents/hooks.json`, so `workspacePaths` holds only the workspace.
+What agy sends to `orch hook --agent agy`: the `payload` of lines in `hooks-one-per-event.jsonl` (line numbers in brackets). The probe loaded its hooks from a workspace `.agents/hooks.json`, so `workspacePaths` holds only the workspace. The Daemon tests (`crates/orch/tests/daemon/agy.rs`) replace `<probe>/ws1` with the Session's Worktree, except where they report a hook from elsewhere.
 
 - `session-start.json` [1], `pre-invocation.json` [2], `post-invocation.json` [3], `stop.json` [4]: a turn without tools.
 - `pre-tool-use.json` [5], `post-tool-use.json` [6]: `write_file`.

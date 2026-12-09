@@ -661,8 +661,8 @@ impl Daemon {
                         let rendered = render_profile(
                             &launch_adapter,
                             &env,
-                            &record,
-                            &self.config.orch_program,
+                            &record.worktree,
+                            &launch.spec,
                             launch.conversation.as_ref(),
                         );
                         match rendered.await {
@@ -773,10 +773,11 @@ impl Daemon {
             Some(_) => None,
             None => adapter.launch_conversation(&spec),
         };
-        let argv = agent_command(adapter.as_ref(), &agent.args, spec, resume);
+        let argv = agent_command(adapter.as_ref(), &agent.args, spec.clone(), resume);
         Ok(AgentLaunch {
             adapter,
             argv,
+            spec,
             sandbox,
             conversation,
             env_commands: agent.env,
@@ -959,6 +960,7 @@ struct SandboxLaunch {
 struct AgentLaunch {
     adapter: Adapter,
     argv: Vec<String>,
+    spec: LaunchSpec,
     sandbox: Option<SandboxPaths>,
     conversation: Option<ConversationId>,
     env_commands: BTreeMap<String, String>,
@@ -980,28 +982,39 @@ async fn prepare(adapter: &Adapter, sandboxed: bool) -> Result<(), String> {
 async fn render_profile(
     adapter: &Adapter,
     env: &[(String, String)],
-    record: &SessionRecord,
-    orch_program: &Path,
+    worktree: &Path,
+    launch: &LaunchSpec,
     conversation: Option<&ConversationId>,
 ) -> Result<(), String> {
     let adapter = adapter.clone();
     let env = env.to_vec();
-    let worktree = record.worktree.clone();
-    let session = record.id.clone();
-    let orch_program = orch_program.to_string_lossy().into_owned();
+    let worktree = worktree.to_path_buf();
+    let launch = launch.clone();
     let conversation = conversation.cloned();
     tokio::task::spawn_blocking(move || {
+        exclude_carve_outs(adapter.as_ref(), &worktree)?;
         let render = ProfileRender {
             env: &env,
             worktree: &worktree,
             conversation: conversation.as_ref(),
-            session: &session,
-            orch_program: &orch_program,
+            launch: &launch,
         };
         adapter.render_profile(&xdg::process_env, &render)
     })
     .await
     .map_err(|err| err.to_string())?
+}
+
+fn exclude_carve_outs(adapter: &dyn AgentAdapter, worktree: &Path) -> Result<(), String> {
+    let carve_outs = adapter.sandbox_needs(&xdg::process_env).worktree_carve_outs;
+    if carve_outs.is_empty() {
+        return Ok(());
+    }
+    let repo = orch_git::Repo::open(worktree).map_err(|err| err.to_string())?;
+    carve_outs.iter().try_for_each(|path| {
+        repo.exclude(&format!("/{}", path.display()))
+            .map_err(|err| format!("excluding {} from git: {err}", path.display()))
+    })
 }
 
 pub(crate) fn select_preset(

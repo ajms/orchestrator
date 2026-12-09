@@ -28,33 +28,26 @@ impl AgentState {
     }
 
     fn after_event(self, event: &AgentEvent) -> AgentState {
-        match event {
-            AgentEvent::SessionStarted | AgentEvent::TurnEnded => AgentState::Idle,
-            AgentEvent::PromptSubmitted
-            | AgentEvent::ToolStarted { .. }
-            | AgentEvent::ToolFinished { .. }
-            | AgentEvent::SubagentStarted { .. }
-            | AgentEvent::PermissionDenied => AgentState::Working,
-            AgentEvent::PermissionRequested | AgentEvent::QuestionAsked => AgentState::NeedsInput,
-            AgentEvent::Failed { .. } => AgentState::Errored,
-            AgentEvent::ModeChanged { .. }
-            | AgentEvent::ConversationChanged { .. }
-            | AgentEvent::TitleChanged { .. }
-            | AgentEvent::UsageSample(_)
-            | AgentEvent::SubagentFinished { .. }
-            | AgentEvent::GuardCheck { .. } => self,
-        }
+        state_after(event).unwrap_or(self)
     }
 }
 
-pub(crate) fn event_sets_state(event: &AgentEvent) -> bool {
-    !matches!(
-        event,
+pub(crate) fn state_after(event: &AgentEvent) -> Option<AgentState> {
+    match event {
+        AgentEvent::SessionStarted | AgentEvent::TurnEnded => Some(AgentState::Idle),
+        AgentEvent::PromptSubmitted
+        | AgentEvent::ToolStarted { .. }
+        | AgentEvent::ToolFinished { .. }
+        | AgentEvent::SubagentStarted { .. }
+        | AgentEvent::PermissionDenied => Some(AgentState::Working),
+        AgentEvent::PermissionRequested | AgentEvent::QuestionAsked => Some(AgentState::NeedsInput),
+        AgentEvent::Failed { .. } => Some(AgentState::Errored),
         AgentEvent::ModeChanged { .. }
-            | AgentEvent::ConversationChanged { .. }
-            | AgentEvent::TitleChanged { .. }
-            | AgentEvent::UsageSample(_)
-            | AgentEvent::SubagentFinished { .. }
-            | AgentEvent::GuardCheck { .. }
-    )
+        | AgentEvent::ConversationChanged { .. }
+        | AgentEvent::TitleChanged { .. }
+        | AgentEvent::UsageSample(_)
+        | AgentEvent::SubagentFinished { .. }
+        | AgentEvent::GuardCheck { .. }
+        | AgentEvent::RunningIn { .. } => None,
+    }
 }
