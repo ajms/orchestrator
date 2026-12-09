@@ -46,3 +46,15 @@ impl AgentState {
         }
     }
 }
+
+pub(crate) fn event_sets_state(event: &AgentEvent) -> bool {
+    !matches!(
+        event,
+        AgentEvent::ModeChanged { .. }
+            | AgentEvent::ConversationChanged { .. }
+            | AgentEvent::TitleChanged { .. }
+            | AgentEvent::UsageSample(_)
+            | AgentEvent::SubagentFinished { .. }
+            | AgentEvent::GuardCheck { .. }
+    )
+}

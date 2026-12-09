@@ -12,6 +12,8 @@ pub struct ProfileRender<'a> {
     pub env: &'a [(String, String)],
     pub worktree: &'a Path,
     pub conversation: Option<&'a ConversationId>,
+    pub session: &'a SessionId,
+    pub orch_program: &'a str,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

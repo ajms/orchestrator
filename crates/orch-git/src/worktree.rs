@@ -313,6 +313,10 @@ impl Repo {
     }
 
     pub(crate) fn exclude_orchestrator_dir(&self) -> Result<(), Error> {
+        self.exclude(EXCLUDE_ENTRY)
+    }
+
+    pub fn exclude(&self, entry: &str) -> Result<(), Error> {
         let exclude = PathBuf::from(
             self.git([
                 "rev-parse",
@@ -323,7 +327,7 @@ impl Repo {
             .run()?,
         );
         let current = fs::read_to_string(&exclude).unwrap_or_default();
-        if current.lines().any(|line| line.trim() == EXCLUDE_ENTRY) {
+        if current.lines().any(|line| line.trim() == entry) {
             return Ok(());
         }
         let separator = if current.is_empty() || current.ends_with('\n') {
@@ -340,7 +344,7 @@ impl Repo {
                     .append(true)
                     .open(&exclude)
             })
-            .and_then(|mut file| writeln!(file, "{separator}{EXCLUDE_ENTRY}"))
+            .and_then(|mut file| writeln!(file, "{separator}{entry}"))
             .map_err(|error| Error::io(format!("update {}", exclude.display()), error))
     }
 }

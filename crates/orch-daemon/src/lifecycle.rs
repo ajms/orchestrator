@@ -661,7 +661,8 @@ impl Daemon {
                         let rendered = render_profile(
                             &launch_adapter,
                             &env,
-                            &record.worktree,
+                            &record,
+                            &self.config.orch_program,
                             launch.conversation.as_ref(),
                         );
                         match rendered.await {
@@ -979,18 +980,23 @@ async fn prepare(adapter: &Adapter, sandboxed: bool) -> Result<(), String> {
 async fn render_profile(
     adapter: &Adapter,
     env: &[(String, String)],
-    worktree: &Path,
+    record: &SessionRecord,
+    orch_program: &Path,
     conversation: Option<&ConversationId>,
 ) -> Result<(), String> {
     let adapter = adapter.clone();
     let env = env.to_vec();
-    let worktree = worktree.to_path_buf();
+    let worktree = record.worktree.clone();
+    let session = record.id.clone();
+    let orch_program = orch_program.to_string_lossy().into_owned();
     let conversation = conversation.cloned();
     tokio::task::spawn_blocking(move || {
         let render = ProfileRender {
             env: &env,
             worktree: &worktree,
             conversation: conversation.as_ref(),
+            session: &session,
+            orch_program: &orch_program,
         };
         adapter.render_profile(&xdg::process_env, &render)
     })

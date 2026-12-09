@@ -66,6 +66,7 @@ pub enum FailureKind {
     InvalidRequest,
     Server,
     MaxOutputTokens,
+    OutsideWorktree { cwd: String, worktree: String },
     Other(String),
 }
 

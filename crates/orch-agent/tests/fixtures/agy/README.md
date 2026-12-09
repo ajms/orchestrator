@@ -1,12 +1,40 @@
-Recorded with agy 1.5.26.
+Recorded with agy 1.5.26, from the hands-on probe's scrubbed payloads (`docs/research/agy-probe/payloads/`), unless marked derived.
 
-`taps/` holds what agy's statusline sends to `orch tap --agent agy`. The first two are copied verbatim from the hands-on probe's scrubbed samples (`docs/research/agy-probe/payloads/statusline-samples.jsonl`, lines 1 and 2):
+## `taps/`
 
-- `authenticating.json`: the first call, before agy has a Conversation (`conversation_id` empty).
-- `working.json`: the first call of a turn started with `-i`, once agy has named its Conversation.
-- `forked.json`: `working.json` with another Conversation id, as after a `/fork`. The probe recorded no fork, and a fork's tap differs only in the id, so this one is derived, not recorded.
+What agy's statusline sends to `orch tap --agent agy`. Copied verbatim from `statusline-samples.jsonl` (line numbers in brackets):
 
-Later slices add `hooks/` and more taps.
+- `authenticating.json` [1]: the first call, before agy has a Conversation (`conversation_id` empty).
+- `working.json` [2]: the first call of a turn started with `-i`, once agy has named its Conversation.
+- `idle.json` [3]: the turn has ended.
+- `permission.json` [4]: a permission prompt is open (`agent_state: "tool_use"`, `tool_confirmation_pending: true`).
+- `question.json` [5]: an `ask_question` is open (`tool_use` without `tool_confirmation_pending`).
+- `subagent-working.json` [6] and `subagent-idle.json` [7]: the parent Conversation while its Subagent is `running`; agy shows the parent `idle` while it waits.
+- `titled.json` [9]: idle, after agy named the Conversation `Reply With Ok`.
+
+Derived, not recorded:
+
+- `forked.json`: `working.json` with another Conversation id, as after a `/fork`. A fork's tap differs only in the id.
+- `ready.json`: `authenticating.json` with `agent_state: "idle"`: agy launched without a prompt, ready and still without a Conversation. The probe always launched with a prompt.
+
+## `hooks/`
+
+What agy sends to `orch hook --agent agy`: the `payload` of lines in `hooks-one-per-event.jsonl` (line numbers in brackets). The probe loaded its hooks from a workspace `.agents/hooks.json`, so `workspacePaths` holds only the workspace.
+
+- `session-start.json` [1], `pre-invocation.json` [2], `post-invocation.json` [3], `stop.json` [4]: a turn without tools.
+- `pre-tool-use.json` [5], `post-tool-use.json` [6]: `write_file`.
+- `ask-question.json` [13]: `PreToolUse` of `ask_question`.
+- `subagent-session-start.json` [17], `subagent-pre-tool-use.json` [20], `subagent-stop.json` [24]: a Subagent's own hooks (`conversationId != rootConversationId`).
+- `stop-waiting-on-subagent.json` [19]: the parent's `Stop` with `fullyIdle: false` while its Subagent runs.
+
+Derived, for cases the probe didn't capture:
+
+- `pre-invocation-continued.json`: `pre-invocation.json` with `invocationNum: 1`, a later model call of the same turn.
+- `stop-error.json`: `stop.json` with `terminationReason: "ERROR"` and an `error`. agy's docs describe it; the probe couldn't provoke one.
+- `session-start-in-worktree.json`: `session-start.json` as agy sends it with orch's hooks dir: `workspacePaths` gains `<Worktree>/.orch-agy`, after the Worktree.
+- `session-start-outside-worktree.json`, `pre-tool-use-outside-worktree.json`: an extra workspace sorts first, so agy runs there instead of the Worktree.
+
+## Re-recording
 
 `SETTINGS_KEYS` in `agy_launch.rs` is the key list agy 1.5.26 prints for `agy -p /config`; agy aborts on any other `--settings` key. After an agy update, run `agy -p /config` and replace the list with its top-level keys.
 
@@ -16,6 +44,6 @@ Re-record after an agy update, outside orch (agy must be signed in, and `tmux` a
 ORCH_REAL_AGY=1 crates/orch-agent/tests/fixtures/agy/record.sh
 ```
 
-`record.sh` runs agy in a detached tmux pane, in a throwaway git repo, with `--settings` pointing the statusline at `capture.sh` and trusting that repo, and prompts it with `-i`. It waits until agy is idle in a Conversation, writes the two taps scrubbed of emails, the user and `$HOME`, and removes the Conversation with `agy conversations clean`. It uses the user's own `~/.gemini` (agy can't be pointed elsewhere), but `--settings` writes nothing there.
+`record.sh` runs agy in a detached tmux pane, in a throwaway git repo, with `--settings` pointing the statusline at `capture.sh` and trusting that repo, and `--add-dir` loading the hooks dir orch ships (every event → `capture.sh`, tool events through a `"*"` matcher). It prompts agy with `-i`, waits until agy is idle in a Conversation and `Stop` has fired, writes `taps/{authenticating,working,idle}.json` and `hooks/{session-start-in-worktree,pre-invocation,post-invocation,stop}.json` scrubbed of emails, the user, `$HOME` and the scratch dir, and removes the Conversation with `agy conversations clean`. The other fixtures need a permission prompt, a question or a Subagent answered by hand; re-take those from a probe. A new recording has a new Conversation id, so update the ids the tests expect. It uses the user's own `~/.gemini` (agy can't be pointed elsewhere), but `--settings` writes nothing there.
 
 `ORCH_REAL_AGY=1 cargo test -p orch --test daemon real_agy` launches the `agy` on PATH through the Daemon in the real Sandbox, with a throwaway `HOME` seeded from the user's `antigravity-oauth-token`, `cache/onboarding.json` and `settings.json`. It is skipped without either, and isn't run in CI.

@@ -11,7 +11,7 @@ use orch_agent::{
     evaluate_guard,
 };
 use orch_core::{
-    AgentEvent, AgentState, ConversationId, Effect, Observation, PhaseEvent, SessionId,
+    AgentEvent, AgentState, ConversationId, Effect, FailureKind, Observation, PhaseEvent, SessionId,
 };
 use orch_holder::{
     AgentExit, AgentStatus, FromHolder, HolderClient, HolderEvent, HolderReader, ToHolder,
@@ -298,7 +298,14 @@ impl Daemon {
                         transcripts.follow(&payload);
                     }
                     let events = adapter.map_hook(&payload).unwrap_or_default();
-                    let effects = observe(live, &events, now, &mut conversations, &mut usage);
+                    let effects = observe(
+                        live,
+                        &events,
+                        Source::Hook,
+                        now,
+                        &mut conversations,
+                        &mut usage,
+                    );
                     describe_subagents(live, &events);
                     attach_named_subagents(live, &events);
                     if let Some(guard) = guard {
@@ -311,7 +318,14 @@ impl Daemon {
                 None => Vec::new(),
                 Some(adapter) => {
                     let events = adapter.map_tap(&payload).unwrap_or_default();
-                    observe(live, &events, now, &mut conversations, &mut usage)
+                    observe(
+                        live,
+                        &events,
+                        Source::Tap,
+                        now,
+                        &mut conversations,
+                        &mut usage,
+                    )
                 }
             },
             HolderEvent::Broker { .. } => Vec::new(),
@@ -389,9 +403,16 @@ impl Daemon {
     }
 }
 
+#[derive(Clone, Copy)]
+enum Source {
+    Hook,
+    Tap,
+}
+
 fn observe(
     live: &mut Live,
     events: &[AgentEvent],
+    source: Source,
     now: Instant,
     conversations: &mut Vec<ConversationId>,
     usage: &mut Vec<orch_core::UsageSample>,
@@ -402,9 +423,20 @@ fn observe(
             AgentEvent::ConversationChanged { id } => conversations.push(id.clone()),
             AgentEvent::UsageSample(sample) => usage.push(sample.clone()),
             AgentEvent::TitleChanged { title } => retitle(live, title),
+            AgentEvent::Failed {
+                kind: FailureKind::OutsideWorktree { cwd, worktree },
+            } => {
+                live.last_error = Some(format!(
+                    "The Agent runs in {cwd}, not in its Worktree {worktree}; \
+                     a workspace in its args likely sorts before the Worktree"
+                ));
+            }
             _ => {}
         }
-        effects.extend(live.status.observe(Observation::Agent(event.clone()), now));
+        effects.extend(match source {
+            Source::Hook => live.status.observe(Observation::Agent(event.clone()), now),
+            Source::Tap => live.status.observe_tap(event.clone(), now),
+        });
     }
     effects
 }

@@ -2,12 +2,13 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use orch_agent::{AGY, AgentAdapter, Agy, LaunchSpec, Preset, adapter_named};
-use orch_core::{AgentEvent, ConversationId, PermissionMode, SessionId};
+use orch_core::{ConversationId, PermissionMode, SessionId};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 
 const SESSION: &str = "5f0c6a52-6a3e-4d3b-9d7e-0b1f8c1e2a90";
 const WORKTREE: &str = "/repos/app/.orchestrator/worktrees/fix";
+const HOOKS_DIR: &str = "/repos/app/.orchestrator/worktrees/fix/.orch-agy";
 const SETTINGS_KEYS: [&str; 39] = [
     "agentMode",
     "allowNonWorkspaceAccess",
@@ -119,18 +120,24 @@ fn agy_is_known_by_its_config_name_and_runs_agy() {
 }
 
 #[test]
-fn launch_injects_settings_and_submits_the_initial_prompt() {
+fn launch_injects_settings_and_orchs_hooks_dir_and_submits_the_initial_prompt() {
     let argv = Home::new()
         .agy()
         .launch(&spec().with_prompt("-fix the bug"));
     let (_, rest) = settings_and_rest(&argv.args);
-    assert_eq!(rest, strings(&["-i", "-fix the bug"]));
+    assert_eq!(
+        rest,
+        strings(&["--add-dir", HOOKS_DIR, "-i", "-fix the bug"])
+    );
 }
 
 #[test]
-fn launch_without_a_prompt_only_injects_settings() {
+fn launch_without_a_prompt_only_injects_settings_and_the_hooks_dir() {
     let argv = Home::new().agy().launch(&spec());
-    assert_eq!(settings_and_rest(&argv.args).1, Vec::<String>::new());
+    assert_eq!(
+        settings_and_rest(&argv.args).1,
+        strings(&["--add-dir", HOOKS_DIR])
+    );
 }
 
 #[test]
@@ -178,7 +185,7 @@ fn unreadable_user_settings_launch_without_permissions() {
 }
 
 #[test]
-fn resume_continues_the_conversation_with_the_same_settings_and_no_prompt() {
+fn resume_continues_the_conversation_with_the_same_settings_and_hooks_and_no_prompt() {
     let agy = Home::new().agy();
     let conversation = ConversationId("607966c7-e574-4c6a-8c08-47602ba08868".into());
     let argv = agy
@@ -190,7 +197,15 @@ fn resume_continues_the_conversation_with_the_same_settings_and_no_prompt() {
         .expect("agy resumes");
     let (settings, rest) = settings_and_rest(&argv.args);
     assert_eq!(settings, launched_settings(&agy));
-    assert_eq!(rest, strings(&["--conversation", conversation.as_str()]));
+    assert_eq!(
+        rest,
+        strings(&[
+            "--add-dir",
+            HOOKS_DIR,
+            "--conversation",
+            conversation.as_str()
+        ])
+    );
 }
 
 #[test]
@@ -213,34 +228,6 @@ fn without_a_user_statusline_orch_prints_its_own() {
             .user_statusline_command(Path::new(WORKTREE), &no_env),
         None
     );
-}
-
-fn tap(name: &str) -> String {
-    std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("tests/fixtures/agy/taps/{name}.json")),
-    )
-    .unwrap()
-}
-
-#[test]
-fn a_tap_reports_the_conversation_agy_is_in_also_after_a_fork() {
-    for (tap_name, conversation) in [
-        ("working", "607966c7-e574-4c6a-8c08-47602ba08868"),
-        ("forked", "3f1d2b8e-9a4c-4e7b-b6d5-1c2e3f4a5b6c"),
-    ] {
-        assert_eq!(
-            Agy::default().map_tap(&tap(tap_name)),
-            Ok(vec![AgentEvent::ConversationChanged {
-                id: ConversationId(conversation.into())
-            }]),
-            "{tap_name}"
-        );
-    }
-}
-
-#[test]
-fn a_tap_before_the_first_prompt_reports_nothing() {
-    assert_eq!(Agy::default().map_tap(&tap("authenticating")), Ok(vec![]));
 }
 
 #[test]
@@ -270,6 +257,7 @@ fn the_sandbox_lets_agy_keep_its_state_but_not_change_its_config() {
             ".local/bin",
         ])
     );
+    assert_eq!(needs.worktree_carve_outs, [PathBuf::from(".orch-agy")]);
     assert!(needs.env.is_empty(), "{:?}", needs.env);
     assert!(needs.hidden.is_empty() && needs.projected.is_empty());
 }

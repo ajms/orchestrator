@@ -1,3 +1,3 @@
 #!/bin/sh
-# Stands in for `orch tap --agent agy`: appends each statusline payload, on one line, to $ORCH_CAPTURE.
-{ tr -d '\n'; echo; } >> "$ORCH_CAPTURE"
+# Stands in for `orch tap` / `orch hook --agent agy`: appends each payload, on one line, to $1 (default $ORCH_CAPTURE).
+{ tr -d '\n'; echo; } >> "${1:-$ORCH_CAPTURE}"

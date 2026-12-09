@@ -41,7 +41,6 @@ async fn an_agy_session_resumes_the_conversation_its_statusline_last_reported() 
         .until(&id, "running", |view| view.agent_state.is_some())
         .await;
     assert_eq!(view.agent, "agy");
-    assert_eq!(view.agent_state, Some(State::Unknown));
     assert_eq!(view.conversation, None);
     assert!(
         !env.path(SETTINGS).exists(),
@@ -85,6 +84,109 @@ async fn an_agy_session_resumes_the_conversation_its_statusline_last_reported() 
     pane.type_line("print announced").await;
     pane.wait_for_text("announced").await;
     assert!(!pane.text().contains("arg> -i"));
+}
+
+fn fixture(kind: &str, name: &str) -> String {
+    let fixtures = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../orch-agent/tests/fixtures/agy"
+    );
+    std::fs::read_to_string(format!("{fixtures}/{kind}s/{name}.json")).unwrap()
+}
+
+fn report(env: &Env, id: &orch_core::SessionId, kind: &str, name: &str) {
+    use std::io::Write;
+    let mut child = env
+        .orch()
+        .args([kind, "--agent", "agy", "--session", id.as_str()])
+        .env("ORCH_HOLDER_SOCKET", env.holder_socket(id))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(fixture(kind, name).as_bytes())
+        .unwrap();
+    assert!(child.wait().unwrap().success());
+}
+
+#[tokio::test]
+async fn an_agy_permission_prompt_only_its_statusline_shows_needs_input_until_a_hook_reports_work()
+{
+    let env = agy_env();
+    signed_in(&env);
+    let _daemon = env.start_daemon().await;
+    let mut client = env.client().await;
+    let repo = env.repo("app");
+    let id = client.create(CreateSession::new(&repo, "Fix it")).await;
+    let view = client
+        .until(&id, "running", |view| view.holder_pid.is_some())
+        .await;
+    assert!(view.worktree.join(".orch-agy/.agents/hooks.json").is_file());
+    let status = std::process::Command::new("git")
+        .arg("-C")
+        .arg(&view.worktree)
+        .args(["status", "--porcelain"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&status.stdout), "");
+
+    let steps = [
+        ("hook", "pre-invocation", State::Working),
+        ("tap", "permission", State::NeedsInput),
+        ("hook", "post-tool-use", State::Working),
+        ("hook", "stop", State::Idle),
+    ];
+    for (kind, name, state) in steps {
+        report(&env, &id, kind, name);
+        client
+            .until(&id, name, |view| view.agent_state == Some(state))
+            .await;
+    }
+
+    report(&env, &id, "tap", "titled");
+    client
+        .until(&id, "agy's title", |view| {
+            view.title.as_deref() == Some("Reply With Ok")
+        })
+        .await;
+    report(&env, &id, "tap", "working");
+    report(&env, &id, "tap", "subagent-idle");
+    let later = client
+        .until(&id, "the later tap", |view| {
+            view.conversation.as_deref() == Some("d5510a79-bb8d-4e04-b508-2c4aeb339d4c")
+        })
+        .await;
+    assert_eq!(
+        later.agent_state,
+        Some(State::Idle),
+        "a stale tap overrode Stop"
+    );
+}
+
+#[tokio::test]
+async fn an_agy_session_running_outside_its_worktree_is_errored_with_where_it_runs() {
+    let env = agy_env();
+    signed_in(&env);
+    let _daemon = env.start_daemon().await;
+    let mut client = env.client().await;
+    let repo = env.repo("app");
+    let id = client.create(CreateSession::new(&repo, "Fix it")).await;
+    client
+        .until(&id, "running", |view| view.holder_pid.is_some())
+        .await;
+
+    report(&env, &id, "hook", "session-start-outside-worktree");
+    let view = client
+        .until(&id, "Errored", |view| {
+            view.agent_state == Some(State::Errored)
+        })
+        .await;
+    let error = view.error.unwrap_or_default();
+    assert!(error.contains("<probe>/extra"), "{error}");
 }
 
 #[tokio::test]
@@ -152,11 +254,11 @@ async fn real_agy_runs_its_prompt_in_the_sandbox_and_resumes_the_conversation() 
         .await;
 
     let started = client
-        .until(&id, "agy's Conversation", |view| {
-            view.conversation.is_some()
+        .until(&id, "agy's first turn to end", |view| {
+            view.conversation.is_some() && view.agent_state == Some(State::Idle)
         })
         .await;
-    assert_eq!(started.agent_state, Some(State::Unknown));
+    assert_eq!(started.error, None);
     let conversation = started.conversation;
 
     kill(client.holder_pid(&id).unwrap(), "-KILL");

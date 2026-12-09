@@ -2,6 +2,7 @@ mod agent;
 mod agy;
 mod bounded;
 mod claude;
+mod failure;
 mod guard;
 mod key_argument;
 mod lines;
