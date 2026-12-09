@@ -70,7 +70,7 @@ impl DaemonConfig {
     pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
     pub const DEFAULT_PR_POLL: Duration = Duration::from_secs(60);
     pub const DEFAULT_RECONCILE: Duration = Duration::from_secs(3 * 60);
-    pub const DEFAULT_DRAFT_TIMEOUT: Duration = Duration::from_secs(180);
+    pub const DEFAULT_DRAFT_TIMEOUT: Duration = orch_agent::DraftSpec::DEFAULT_TIMEOUT;
 }
 
 pub(crate) fn private_dir(dir: &Path) -> io::Result<()> {

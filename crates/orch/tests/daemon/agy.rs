@@ -634,6 +634,25 @@ async fn the_daemon_log_names_each_preset_rule_agy_launches_without() {
 }
 
 const CLEANED: &str = "cleaned-conversations";
+const FAKE_DRAFT: &str = "0d5e6f7a-8b9c-4d0e-9f1a-2b3c4d5e6f70\n";
+
+fn agy_with_launch_args() -> Env {
+    let env = Env::new();
+    let agy = env.path("bin/fake-agy");
+    let orch = env!("CARGO_BIN_EXE_orch");
+    std::fs::write(
+        &agy,
+        format!("#!/bin/sh\nexec {orch:?} fake-agent -- \"$@\"\n"),
+    )
+    .unwrap();
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(&agy, std::fs::Permissions::from_mode(0o755)).unwrap();
+    env.write_config(&format!(
+        "{AGY}[defaults.agents.agy]\nbinary = {agy:?}\nargs = [\"--model\", \"launch-only\"]\n"
+    ));
+    signed_in(&env);
+    env
+}
 
 async fn agy_session_in_conversation(
     env: &Env,
@@ -668,8 +687,7 @@ async fn agy_draft(client: &mut TestClient, id: &orch_core::SessionId) -> Result
 #[tokio::test]
 async fn an_agy_draft_reads_its_base_diff_from_a_stream_json_line_and_its_conversation_is_cleaned()
 {
-    let env = agy_env();
-    signed_in(&env);
+    let env = agy_with_launch_args();
     let _daemon = env.start_daemon().await;
     let mut client = env.client().await;
     let (id, worktree) = agy_session_in_conversation(&env, &mut client).await;
@@ -687,15 +705,14 @@ async fn an_agy_draft_reads_its_base_diff_from_a_stream_json_line_and_its_conver
     assert!(body.contains("+on the branch"), "{body}");
     assert_eq!(
         std::fs::read_to_string(worktree.join(CLEANED)).unwrap(),
-        "fake-draft\n"
+        FAKE_DRAFT
     );
     assert_eq!(client.sessions[&id].conversation, conversation);
 }
 
 #[tokio::test]
 async fn a_failed_agy_draft_is_an_error_and_its_conversation_is_still_cleaned() {
-    let env = agy_env();
-    signed_in(&env);
+    let env = agy_with_launch_args();
     let _daemon = env.start_daemon().await;
     let mut client = env.client().await;
     let (id, worktree) = agy_session_in_conversation(&env, &mut client).await;
@@ -706,7 +723,33 @@ async fn a_failed_agy_draft_is_an_error_and_its_conversation_is_still_cleaned() 
     assert!(failed.contains("fake-agent cannot draft"), "{failed}");
     assert_eq!(
         std::fs::read_to_string(worktree.join(CLEANED)).unwrap(),
-        "fake-draft\n"
+        FAKE_DRAFT
+    );
+}
+
+#[tokio::test]
+async fn an_agy_session_drafts_from_its_base_diff_before_its_conversation_is_known() {
+    let env = agy_with_launch_args();
+    let _daemon = env.start_daemon().await;
+    let mut client = env.client().await;
+    let id = client
+        .create(CreateSession::new(env.repo("app"), "Fix it"))
+        .await;
+    let view = client
+        .until(&id, "running", |view| view.holder_pid.is_some())
+        .await;
+    assert_eq!(view.conversation, None);
+    commit(&view.worktree, "committed.txt", "on the branch\n");
+
+    let Ok(Reply::Drafted { title, body }) = agy_draft(&mut client, &id).await else {
+        panic!("agy drafts");
+    };
+
+    assert_eq!(title, "Drafted from nothing");
+    assert!(body.contains("+on the branch"), "{body}");
+    assert_eq!(
+        std::fs::read_to_string(view.worktree.join(CLEANED)).unwrap(),
+        FAKE_DRAFT
     );
 }
 

@@ -323,13 +323,16 @@ impl AgentAdapter for ClaudeCode {
         spec: &DraftSpec,
         lookup: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Option<DraftRun>, String> {
+        let Some(conversation) = &spec.conversation else {
+            return Ok(None);
+        };
         Ok(Some(DraftRun {
             argv: Argv {
                 program: self.program.clone(),
                 args: vec![
                     "-p".into(),
                     "--resume".into(),
-                    spec.conversation.as_str().into(),
+                    conversation.as_str().into(),
                     "--fork-session".into(),
                 ],
             },

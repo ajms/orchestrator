@@ -55,7 +55,7 @@ agy conversations clean --yes "$conversation" >/dev/null || echo "remove Convers
 
 # A Draft as orch runs it: a fresh plan-mode print run without the hooks dir, its input one stream-json line.
 hooked=$(wc -l < "$hooks")
-draft_settings=$(jq -cn --arg ws "$ws" '{trustedWorkspaces: [$ws], notifications: false}')
+draft_settings=$(jq -cn --arg ws "$ws" '{trustedWorkspaces: [$ws], notifications: false, toolPermission: "strict", permissions: {allow: [], deny: []}}')
 jq -cn '{event: "user", message: {content: "Write a git commit message for adding a.txt. Reply with the commit message only.\n\nDiff:\n+a\n"}}' |
   (cd "$ws" && agy -p "" --input-format stream-json --output-format stream-json --mode plan \
     --print-timeout 120000ms --settings "$draft_settings") | scrub > "$here/print/draft.jsonl" ||

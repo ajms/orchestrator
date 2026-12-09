@@ -15,8 +15,8 @@ mod sandbox_failure;
 mod shell;
 
 pub use agent::{
-    AgentAdapter, Argv, Capabilities, DraftOutput, DraftRun, DraftSpec, Drafted, LaunchSpec,
-    PayloadError, ProfileRender, SubagentTranscripts, TitleWatch, TranscriptRead, TranscriptReader,
+    AgentAdapter, Argv, Capabilities, DraftResult, DraftRun, DraftSpec, LaunchSpec, PayloadError,
+    ProfileRender, RunOutput, SubagentTranscripts, TitleWatch, TranscriptRead, TranscriptReader,
     WorktreeRequest,
 };
 pub use agy::{AGY, Agy};

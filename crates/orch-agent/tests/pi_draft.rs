@@ -45,12 +45,14 @@ impl Setup {
     }
 
     fn draft(&self) -> Option<DraftRun> {
+        self.draft_of(Some(ConversationId(CONVERSATION.into())))
+    }
+
+    fn draft_of(&self, conversation: Option<ConversationId>) -> Option<DraftRun> {
         let state = self.state.path().to_string_lossy().into_owned();
         let spec = DraftSpec {
-            conversation: ConversationId(CONVERSATION.into()),
-            worktree: WORKTREE.into(),
             scratch: Some(self.scratch.path().into()),
-            timeout: std::time::Duration::from_secs(180),
+            ..DraftSpec::new(conversation, WORKTREE)
         };
         Pi::default()
             .draft(&spec, &|key| match key {
@@ -125,15 +127,18 @@ fn a_draft_forks_the_conversations_newest_file_and_no_other_conversation() {
 fn a_pi_draft_needs_a_scratch_dir() {
     let setup = Setup::new();
     setup.live();
-    let spec = DraftSpec {
-        conversation: ConversationId(CONVERSATION.into()),
-        worktree: WORKTREE.into(),
-        scratch: None,
-        timeout: std::time::Duration::from_secs(180),
-    };
+    let spec = DraftSpec::new(Some(ConversationId(CONVERSATION.into())), WORKTREE);
 
     assert!(Pi::default().needs_draft_scratch());
     assert_eq!(Pi::default().draft(&spec, &|_| None), Ok(None));
+}
+
+#[test]
+fn a_pi_session_without_a_conversation_has_no_draft() {
+    let setup = Setup::new();
+    setup.live();
+
+    assert_eq!(setup.draft_of(None), None);
 }
 
 #[test]

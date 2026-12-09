@@ -10,8 +10,8 @@ use orch_core::{AgentEvent, ConversationId, PermissionMode};
 use serde_json::json;
 
 use crate::{
-    AgentAdapter, Argv, Capabilities, DraftOutput, DraftRun, DraftSpec, Drafted, GuardAnswer,
-    LaunchSpec, PayloadError, ProfileRender, SandboxNeeds, SubagentTranscripts,
+    AgentAdapter, Argv, Capabilities, DraftResult, DraftRun, DraftSpec, GuardAnswer, LaunchSpec,
+    PayloadError, ProfileRender, RunOutput, SandboxNeeds, SubagentTranscripts,
 };
 use subagents::{AgySubagentTranscripts, BRAIN_DIR};
 
@@ -129,8 +129,9 @@ impl AgentAdapter for Agy {
         spec: &DraftSpec,
         _lookup: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Option<DraftRun>, String> {
+        let user = self.home.as_deref().and_then(settings::user_settings);
         Ok(Some(DraftRun {
-            argv: draft::argv(&self.program, spec),
+            argv: draft::argv(&self.program, spec, user.as_ref()),
             env: Vec::new(),
             pipe_base_diff: true,
         }))
@@ -140,7 +141,7 @@ impl AgentAdapter for Agy {
         draft::input(input)
     }
 
-    fn read_draft(&self, output: &DraftOutput) -> Drafted {
+    fn read_draft(&self, output: &RunOutput) -> DraftResult {
         draft::read(&self.program, output)
     }
 

@@ -102,10 +102,23 @@ impl LaunchSpec {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DraftSpec {
-    pub conversation: ConversationId,
+    pub conversation: Option<ConversationId>,
     pub worktree: PathBuf,
     pub scratch: Option<PathBuf>,
     pub timeout: Duration,
+}
+
+impl DraftSpec {
+    pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(180);
+
+    pub fn new(conversation: Option<ConversationId>, worktree: impl Into<PathBuf>) -> Self {
+        Self {
+            conversation,
+            worktree: worktree.into(),
+            scratch: None,
+            timeout: Self::DEFAULT_TIMEOUT,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -116,16 +129,35 @@ pub struct DraftRun {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct DraftOutput {
+pub struct RunOutput {
     pub status: Option<i32>,
     pub stdout: String,
     pub stderr: String,
 }
 
+impl RunOutput {
+    pub fn stdout_or_failure(&self, what: &str) -> Result<String, String> {
+        match self.status {
+            Some(0) => Ok(self.stdout.clone()),
+            _ => Err(format!("{what} failed: {}", self.stderr.trim())),
+        }
+    }
+}
+
+impl From<std::process::Output> for RunOutput {
+    fn from(output: std::process::Output) -> Self {
+        Self {
+            status: output.status.code(),
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Drafted {
+pub struct DraftResult {
     pub text: Result<String, String>,
-    pub cleanup: Option<Argv>,
+    pub cleanup: Option<Result<Argv, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,16 +239,9 @@ pub trait AgentAdapter {
         input.into()
     }
 
-    fn read_draft(&self, output: &DraftOutput) -> Drafted {
-        let text = match output.status {
-            Some(0) => Ok(output.stdout.clone()),
-            _ => Err(format!(
-                "the Agent's draft failed: {}",
-                output.stderr.trim()
-            )),
-        };
-        Drafted {
-            text,
+    fn read_draft(&self, output: &RunOutput) -> DraftResult {
+        DraftResult {
+            text: output.stdout_or_failure("the Agent's draft"),
             cleanup: None,
         }
     }

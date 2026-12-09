@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use orch_agent::{AgentAdapter, Agy, Argv, DraftOutput, DraftSpec, Drafted};
+use orch_agent::{AgentAdapter, Agy, Argv, DraftResult, DraftSpec, RunOutput};
 use orch_core::ConversationId;
 use serde_json::Value;
 
@@ -10,18 +10,20 @@ const DRAFTED: &str = "ab45db98-6c4c-40d7-8219-e5d9974ebb83";
 const WORKTREE: &str = "/repos/app/.orchestrator/worktrees/fix";
 
 fn agy() -> Agy {
+    agy_at(PathBuf::from("/home/dev"))
+}
+
+fn agy_at(home: PathBuf) -> Agy {
     Agy {
         program: "/opt/agy".into(),
-        home: Some(PathBuf::from("/home/dev")),
+        home: Some(home),
     }
 }
 
 fn spec(timeout: Duration) -> DraftSpec {
     DraftSpec {
-        conversation: ConversationId(LIVE.into()),
-        worktree: WORKTREE.into(),
-        scratch: None,
         timeout,
+        ..DraftSpec::new(Some(ConversationId(LIVE.into())), WORKTREE)
     }
 }
 
@@ -37,21 +39,21 @@ fn print(name: &str) -> String {
     std::fs::read_to_string(path.join(name)).unwrap()
 }
 
-fn read(stdout: &str, status: i32, stderr: &str) -> Drafted {
-    agy().read_draft(&DraftOutput {
+fn read(stdout: &str, status: i32, stderr: &str) -> DraftResult {
+    agy().read_draft(&RunOutput {
         status: Some(status),
         stdout: stdout.into(),
         stderr: stderr.into(),
     })
 }
 
-fn cleanup(conversation: &str) -> Option<Argv> {
-    Some(Argv {
+fn cleanup(conversation: &str) -> Option<Result<Argv, String>> {
+    Some(Ok(Argv {
         program: "/opt/agy".into(),
         args: ["conversations", "clean", "--yes", conversation]
             .map(String::from)
             .into(),
-    })
+    }))
 }
 
 #[test]
@@ -83,6 +85,47 @@ fn an_agy_draft_is_a_fresh_plan_mode_print_run_outside_the_sessions_conversation
     assert_eq!(settings["trustedWorkspaces"], serde_json::json!([WORKTREE]));
     assert!(settings.get("statusLine").is_none(), "{settings}");
     assert!(run.pipe_base_diff);
+}
+
+#[test]
+fn an_agy_draft_runs_strict_with_the_users_deny_rules_but_none_of_their_allow_rules() {
+    let home = tempfile::tempdir().unwrap();
+    let state = home.path().join(".gemini/antigravity-cli");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(
+        state.join("settings.json"),
+        r#"{"permissions": {"allow": ["command(git)"], "deny": ["command(rm)"], "ask": ["command(curl)"]}}"#,
+    )
+    .unwrap();
+
+    for agy in [agy_at(home.path().into()), agy()] {
+        let run = agy.draft(&spec(Duration::from_secs(180)), &|_| None);
+
+        let args = run.unwrap().unwrap().argv.args;
+        let settings: Value = serde_json::from_str(flag(&args, "--settings").unwrap()).unwrap();
+        assert_eq!(settings["toolPermission"], "strict");
+        assert_eq!(settings["permissions"]["allow"], serde_json::json!([]));
+        assert!(settings["permissions"].get("ask").is_none(), "{settings}");
+        let deny = &settings["permissions"]["deny"];
+        match agy.home.as_deref() == Some(home.path()) {
+            true => assert_eq!(deny, &serde_json::json!(["command(rm)"])),
+            false => assert_eq!(deny, &serde_json::json!([])),
+        }
+    }
+}
+
+#[test]
+fn an_agy_draft_is_the_same_run_whether_or_not_the_sessions_conversation_is_known() {
+    let known = spec(Duration::from_secs(180));
+    let unknown = DraftSpec {
+        conversation: None,
+        ..known.clone()
+    };
+
+    assert_eq!(
+        agy().draft(&unknown, &|_| None),
+        agy().draft(&known, &|_| None)
+    );
 }
 
 #[test]
@@ -154,4 +197,25 @@ fn a_draft_that_never_started_a_conversation_is_an_error_with_nothing_to_clean()
     let error = drafted.text.unwrap_err();
     assert!(error.contains("unknown setting"), "{error}");
     assert_eq!(drafted.cleanup, None);
+}
+
+#[test]
+fn a_draft_conversation_id_that_is_not_a_uuid_is_never_cleaned() {
+    for id in [
+        "--all",
+        "-ab45db98-6c4c-40d7-8219-e5d9974ebb8",
+        "fake-draft",
+        "ab45db98-6c4c-40d7-8219-e5d9974ebb8",
+        "ab45db98-6c4c-40d7-8219-e5d9974ebb83 --all",
+        "ab45db98+6c4c-40d7-8219-e5d9974ebb83",
+        "zb45db98-6c4c-40d7-8219-e5d9974ebb83",
+    ] {
+        let stdout = print("draft.jsonl").replace(DRAFTED, id);
+
+        let drafted = read(&stdout, 0, "");
+
+        assert_eq!(drafted.text, Ok("A\n".into()), "{id}");
+        let skipped = drafted.cleanup.expect(id).expect_err(id);
+        assert!(skipped.contains(id), "{skipped}");
+    }
 }

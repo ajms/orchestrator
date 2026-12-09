@@ -1,6 +1,7 @@
 use std::process::Stdio;
 use std::time::Duration;
 
+use orch_agent::RunOutput;
 use orch_git::ENV_REDIRECTING_GIT;
 use tokio::io::AsyncWriteExt;
 use tokio::process::Command;
@@ -24,14 +25,7 @@ pub(crate) async fn run(
     limit: Duration,
     what: &str,
 ) -> Result<String, String> {
-    let output = output(command, input, limit, what).await?;
-    match output.status.success() {
-        true => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
-        false => Err(format!(
-            "{what} failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        )),
-    }
+    RunOutput::from(output(command, input, limit, what).await?).stdout_or_failure(what)
 }
 
 pub(crate) async fn output(

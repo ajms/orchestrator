@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use orch_agent::{Argv, DraftOutput, DraftRun, DraftSpec, Drafted};
+use orch_agent::{Argv, DraftResult, DraftRun, DraftSpec, RunOutput};
 use orch_config::xdg;
 use orch_core::SessionId;
 use orch_protocol::{LandingMode, Reply, RequestError};
@@ -66,19 +66,17 @@ impl Daemon {
         mode: LandingMode,
     ) -> Result<Reply, RequestError> {
         let (record, repo) = self.snapshot(id).ok_or(RequestError::UnknownSession)?;
-        let Some(conversation) = record.latest_conversation().cloned() else {
-            return Ok(self.default_draft(id, &record.slug).await);
-        };
         let config = self.repo_config(&repo).await?;
         let agent = config
             .agent(&record.agent)
             .map_err(|_| untrusted(&repo, &config))?;
         let adapter = adapter_for(&agent).map_err(refused)?;
         let mut spec = DraftSpec {
-            conversation,
-            worktree: record.worktree.clone(),
-            scratch: None,
             timeout: self.config.draft_timeout,
+            ..DraftSpec::new(
+                record.latest_conversation().cloned(),
+                record.worktree.clone(),
+            )
         };
         let (planned, scratch) = match adapter.needs_draft_scratch() {
             false => (adapter.draft(&spec, &xdg::process_env), None),
@@ -108,17 +106,17 @@ impl Daemon {
         if pipe_base_diff {
             input.push_str(&base_diff(&record, repo).await?);
         }
-        let agent_command = |program: String, args: Vec<String>| {
+        let in_worktree = |program: String, agent_args: &[String], args: Vec<String>| {
             let mut command = subprocess::command(program);
             command
-                .args(&agent.args)
+                .args(agent_args)
                 .args(args)
                 .envs(env.clone())
                 .current_dir(&record.worktree);
             command
         };
         let output = subprocess::output(
-            agent_command(program, args),
+            in_worktree(program, &agent.args, args),
             Some(adapter.draft_input(&input).into()),
             self.config.draft_timeout,
             "the Agent's draft",
@@ -126,22 +124,22 @@ impl Daemon {
         .await
         .map_err(refused)?;
         drop(scratch);
-        let Drafted { text, cleanup } = adapter.read_draft(&DraftOutput {
-            status: output.status.code(),
-            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        });
-        if let Some(Argv { program, args }) = cleanup {
-            let cleaned = subprocess::run(
-                agent_command(program, args),
+        let DraftResult { text, cleanup } = adapter.read_draft(&RunOutput::from(output));
+        let cleaned = match cleanup {
+            // Launch args stay out of the cleanup; the draft's env stays so it finds the same state.
+            Some(Ok(Argv { program, args })) => subprocess::run(
+                in_worktree(program, &[], args),
                 None,
                 CLEANUP_TIMEOUT,
                 "cleaning up the Agent's draft",
             )
-            .await;
-            if let Err(err) = cleaned {
-                eprintln!("orch daemon: Session {}: {err}", id.as_str());
-            }
+            .await
+            .map(drop),
+            Some(Err(skipped)) => Err(skipped),
+            None => Ok(()),
+        };
+        if let Err(err) = cleaned {
+            eprintln!("orch daemon: Session {}: {err}", id.as_str());
         }
         Ok(split_draft(&text.map_err(refused)?))
     }
