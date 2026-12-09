@@ -69,10 +69,7 @@ pub(super) fn map_tap(payload: &str) -> Result<Vec<AgentEvent>, PayloadError> {
     let mode = match tap.cycle_mode.as_deref() {
         _ if !reports_mode => None,
         None => Some(PermissionMode::Default),
-        Some("accept-edits") => Some(PermissionMode::AcceptEdits),
-        Some("plan") => Some(PermissionMode::Plan),
-        Some("auto") => Some(PermissionMode::Auto),
-        Some(_) => None,
+        Some(mode) => super::permission_mode(mode),
     }
     .map(|mode| AgentEvent::ModeChanged { mode });
     let title = tap

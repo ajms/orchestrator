@@ -66,10 +66,17 @@ impl Daemon {
         mode: LandingMode,
     ) -> Result<Reply, RequestError> {
         let (record, repo) = self.snapshot(id).ok_or(RequestError::UnknownSession)?;
-        let config = self.repo_config(&repo).await?;
+        let without_conversation = record.latest_conversation().is_none();
+        let config = match self.repo_config(&repo).await {
+            Ok(config) => config,
+            Err(_) if without_conversation => {
+                return Ok(self.default_draft(id, &record.slug).await);
+            }
+            Err(err) => return Err(err),
+        };
         let agent = match config.agent(&record.agent) {
             Ok(agent) => agent,
-            Err(_) if record.latest_conversation().is_none() => {
+            Err(_) if without_conversation => {
                 return Ok(self.default_draft(id, &record.slug).await);
             }
             Err(_) => return Err(untrusted(&repo, &config)),
@@ -110,7 +117,7 @@ impl Daemon {
         if pipe_base_diff {
             input.push_str(&base_diff(&record, repo).await?);
         }
-        let in_worktree = |program: String, agent_args: &[String], args: Vec<String>| {
+        let worktree_command = |program: String, agent_args: &[String], args: Vec<String>| {
             let mut command = subprocess::command(program);
             command
                 .args(agent_args)
@@ -120,7 +127,7 @@ impl Daemon {
             command
         };
         let output = subprocess::output(
-            in_worktree(program, &agent.args, args),
+            worktree_command(program, &agent.args, args),
             Some(adapter.draft_input(&input).into()),
             self.config.draft_timeout,
             "the Agent's draft",
@@ -132,7 +139,7 @@ impl Daemon {
         let cleaned = match cleanup {
             // Launch args stay out of the cleanup; the draft's env stays so it finds the same state.
             Some(Ok(Argv { program, args })) => subprocess::run(
-                in_worktree(program, &[], args),
+                worktree_command(program, &[], args),
                 None,
                 CLEANUP_TIMEOUT,
                 "cleaning up the Agent's draft",

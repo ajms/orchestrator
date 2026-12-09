@@ -11,7 +11,8 @@ use orch_agent::{
     evaluate_guard,
 };
 use orch_core::{
-    AgentEvent, AgentState, ConversationId, Effect, FailureKind, Observation, PhaseEvent, SessionId,
+    AgentEvent, AgentState, ConversationId, Effect, FailureKind, Observation, PhaseEvent,
+    SessionId, SessionStatus, UsageSample,
 };
 use orch_holder::{
     AgentExit, AgentStatus, FromHolder, HolderClient, HolderEvent, HolderReader, ToHolder,
@@ -270,8 +271,7 @@ impl Daemon {
             return Vec::new();
         }
         let now = Instant::now();
-        let mut conversations = Vec::new();
-        let mut usage = Vec::new();
+        let mut seen = Seen::default();
         let effects = match event {
             HolderEvent::Spawned { .. } => live.status.observe(Observation::Spawned, now),
             HolderEvent::Exited(exit) => {
@@ -298,17 +298,12 @@ impl Daemon {
                         transcripts.follow(&payload);
                     }
                     let events = adapter.map_hook(&payload).unwrap_or_default();
-                    let events = in_worktree(events, &live.record.worktree);
-                    let effects = observe(
-                        live,
-                        &events,
-                        Source::Hook,
-                        now,
-                        &mut conversations,
-                        &mut usage,
-                    );
+                    let events = check_cwd(events, &live.record.worktree);
+                    let effects = observe(live, &events, now, &mut seen, |status, event, now| {
+                        status.observe(Observation::Agent(event), now)
+                    });
                     name_subagents(live);
-                    attach_named_subagents(live, &events);
+                    attach_named_subagents(live);
                     if let Some(guard) = guard {
                         decide_guard(live, adapter.as_ref(), guard, &events, now);
                     }
@@ -319,19 +314,16 @@ impl Daemon {
                 None => Vec::new(),
                 Some(adapter) => {
                     let events = adapter.map_tap(&payload).unwrap_or_default();
-                    observe(
-                        live,
-                        &events,
-                        Source::Tap,
-                        now,
-                        &mut conversations,
-                        &mut usage,
-                    )
+                    observe(live, &events, now, &mut seen, SessionStatus::observe_tap)
                 }
             },
             HolderEvent::Broker { .. } => Vec::new(),
         };
         live.deliver_prompt();
+        let Seen {
+            conversations,
+            usage,
+        } = seen;
         let first_conversation = live.note_conversations(&conversations);
         live.record.holder_seq = seq;
         let ack = live.holder_outbox();
@@ -407,42 +399,42 @@ impl Daemon {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Source {
-    Hook,
-    Tap,
+#[derive(Default)]
+struct Seen {
+    conversations: Vec<ConversationId>,
+    usage: Vec<UsageSample>,
 }
 
 fn observe(
     live: &mut Live,
     events: &[AgentEvent],
-    source: Source,
     now: Instant,
-    conversations: &mut Vec<ConversationId>,
-    usage: &mut Vec<orch_core::UsageSample>,
+    seen: &mut Seen,
+    feed: impl Fn(&mut SessionStatus, AgentEvent, Instant) -> Vec<Effect>,
 ) -> Vec<Effect> {
     let mut effects = Vec::new();
     for event in events {
         match event {
-            AgentEvent::ConversationChanged { id } => conversations.push(id.clone()),
-            AgentEvent::UsageSample(sample) => usage.push(sample.clone()),
+            AgentEvent::ConversationChanged { id } => seen.conversations.push(id.clone()),
+            AgentEvent::UsageSample(sample) => seen.usage.push(sample.clone()),
             AgentEvent::TitleChanged { title } => retitle(live, title),
-            AgentEvent::Failed { kind } => {
-                if let Some(message) = kind.message() {
-                    live.last_error = Some(message);
-                }
+            AgentEvent::Failed {
+                kind: FailureKind::OutsideWorktree { cwd, worktree },
+            } => {
+                live.last_error = Some(format!(
+                    "The Agent runs in {}, not in its Worktree {}; check the dirs its args add",
+                    cwd.display(),
+                    worktree.display()
+                ));
             }
             _ => {}
         }
-        effects.extend(match source {
-            Source::Hook => live.status.observe(Observation::Agent(event.clone()), now),
-            Source::Tap => live.status.observe_tap(event.clone(), now),
-        });
+        effects.extend(feed(&mut live.status, event.clone(), now));
     }
     effects
 }
 
-fn in_worktree(events: Vec<AgentEvent>, worktree: &Path) -> Vec<AgentEvent> {
+fn check_cwd(events: Vec<AgentEvent>, worktree: &Path) -> Vec<AgentEvent> {
     let same = |cwd: &Path| {
         cwd == worktree
             || cwd.canonicalize().is_ok_and(|cwd| {
@@ -561,7 +553,6 @@ fn name_subagents(live: &mut Live) {
         .collect();
     for (id, description, agent_type) in names {
         if let Some(description) = description {
-            live.record.plan.attach_named(&id.0, &description);
             live.status.describe_subagent(&id, description);
         }
         if let Some(agent_type) = agent_type {
@@ -570,26 +561,11 @@ fn name_subagents(live: &mut Live) {
     }
 }
 
-/// Attaches each Subagent the events touch to the Plan Task its description
-/// names with `[task:N]` (ADR 0021).
-fn attach_named_subagents(live: &mut Live, events: &[AgentEvent]) {
-    for event in events {
-        let id = match event {
-            AgentEvent::SubagentStarted { id, .. } => id,
-            AgentEvent::ToolStarted {
-                subagent: Some(id), ..
-            } => id,
-            _ => continue,
-        };
-        let description = live
-            .status
-            .subagents()
-            .iter()
-            .find(|subagent| &subagent.id == id)
-            .map(|subagent| subagent.description.clone());
-        if let Some(description) = description {
-            live.record.plan.attach_named(&id.0, &description);
-        }
+fn attach_named_subagents(live: &mut Live) {
+    for subagent in live.status.subagents() {
+        live.record
+            .plan
+            .attach_named(&subagent.id.0, &subagent.description);
     }
 }
 

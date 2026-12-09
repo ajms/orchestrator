@@ -5,7 +5,7 @@ use orch_core::{SubagentId, TranscriptEntry};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::hooks::{Event, Hook, INVOKE_SUBAGENT, PATH_ARGS, ToolCall};
+use super::hooks::{COMMAND_ARG, Event, Hook, INVOKE_SUBAGENT, PATH_ARGS, ToolCall};
 use crate::bounded::{NAME_CHARS, bounded_line};
 use crate::key_argument::key_argument;
 use crate::lines::FollowedLines;
@@ -13,7 +13,6 @@ use crate::{SubagentTranscripts, TranscriptRead, TranscriptReader};
 
 pub(super) const BRAIN_DIR: &str = "brain";
 const MAX_ID_BYTES: usize = 200;
-const COMMAND_ARG: &str = "CommandLine";
 const OTHER_KEY_ARGS: [&str; 5] = ["SearchPath", "Query", "Url", "Prompt", "Message"];
 const STEP_TIMES: [&str; 2] = ["Created At: ", "Completed At: "];
 

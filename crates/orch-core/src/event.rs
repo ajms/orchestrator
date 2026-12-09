@@ -72,20 +72,6 @@ pub enum FailureKind {
     Other(String),
 }
 
-impl FailureKind {
-    pub fn message(&self) -> Option<String> {
-        match self {
-            FailureKind::OutsideWorktree { cwd, worktree } => Some(format!(
-                "The Agent runs in {}, not in its Worktree {}; \
-                 a dir its args add likely took the Worktree's place",
-                cwd.display(),
-                worktree.display()
-            )),
-            _ => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RateLimit {
     pub used_percent: f64,

@@ -308,3 +308,43 @@ async fn a_description_recorded_after_the_start_shows_with_the_next_tool_call() 
         })
         .await;
 }
+
+#[tokio::test]
+async fn a_subagent_naming_a_task_added_after_it_started_is_attached_on_the_next_hook() {
+    let env = Env::new();
+    let _daemon = env.start_daemon().await;
+    let mut client = env.client().await;
+    let (id, mut pane, _) = started_subagent(&env, &mut client).await;
+    describe(&env, SUBAGENT, "[task:1] Find the login redirect");
+    pane.hook(&hook("UserPromptSubmit", r#""prompt":"go on""#))
+        .await;
+    client
+        .until(&id, "the described Subagent", |view| {
+            view.subagents
+                .iter()
+                .any(|subagent| subagent.description.contains("[task:1]"))
+        })
+        .await;
+    let mut add = env.orch();
+    add.args(["plan", "add", "Fix the redirect"])
+        .env("ORCH_HOLDER_SOCKET", env.holder_socket(&id));
+    let added = tokio::task::spawn_blocking(move || add.output().unwrap())
+        .await
+        .unwrap();
+    assert!(added.status.success());
+
+    pane.hook(&hook("UserPromptSubmit", r#""prompt":"and then""#))
+        .await;
+
+    let view = client
+        .until(&id, "the Subagent attached", |view| {
+            view.plan
+                .task(1)
+                .is_some_and(|task| !task.attachments.is_empty())
+        })
+        .await;
+    assert_eq!(
+        view.plan.task(1).unwrap().attachments,
+        [orch_core::Attachment::Subagent(SUBAGENT.into())]
+    );
+}

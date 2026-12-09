@@ -30,6 +30,12 @@ const READ_ONLY_PATHS: [&str; 5] = [
     ".local/bin",
 ];
 
+const CYCLE_MODES: [(PermissionMode, &str); 3] = [
+    (PermissionMode::AcceptEdits, "accept-edits"),
+    (PermissionMode::Plan, "plan"),
+    (PermissionMode::Auto, "auto"),
+];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Agy {
     pub program: String,
@@ -50,9 +56,12 @@ impl Agy {
         Some(self.home.as_deref()?.join(STATE_DIR).join(BRAIN_DIR))
     }
 
+    fn user_settings(&self) -> Option<serde_json::Value> {
+        settings::user_settings(self.home.as_deref()?)
+    }
+
     fn settings(&self, spec: &LaunchSpec) -> (serde_json::Value, Vec<String>) {
-        let user = self.home.as_deref().and_then(settings::user_settings);
-        settings::launch_settings(spec, user.as_ref())
+        settings::launch_settings(spec, self.user_settings().as_ref())
     }
 
     fn interactive(&self, spec: &LaunchSpec, mode: Option<PermissionMode>, tail: &[&str]) -> Argv {
@@ -84,12 +93,19 @@ impl Agy {
 }
 
 fn cycle_mode(mode: Option<PermissionMode>) -> Option<&'static str> {
-    match mode? {
-        PermissionMode::Default | PermissionMode::BypassPermissions => None,
-        PermissionMode::AcceptEdits | PermissionMode::DontAsk => Some("accept-edits"),
-        PermissionMode::Plan => Some("plan"),
-        PermissionMode::Auto => Some("auto"),
-    }
+    let mode = match mode? {
+        PermissionMode::DontAsk => PermissionMode::AcceptEdits,
+        mode => mode,
+    };
+    CYCLE_MODES
+        .iter()
+        .find_map(|(known, name)| (*known == mode).then_some(*name))
+}
+
+fn permission_mode(cycle_mode: &str) -> Option<PermissionMode> {
+    CYCLE_MODES
+        .iter()
+        .find_map(|(mode, name)| (*name == cycle_mode).then_some(*mode))
 }
 
 impl AgentAdapter for Agy {
@@ -129,9 +145,8 @@ impl AgentAdapter for Agy {
         spec: &DraftSpec,
         _lookup: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Option<DraftRun>, String> {
-        let user = self.home.as_deref().and_then(settings::user_settings);
         Ok(Some(DraftRun {
-            argv: draft::argv(&self.program, spec, user.as_ref()),
+            argv: draft::argv(&self.program, spec, self.user_settings().as_ref()),
             env: Vec::new(),
             pipe_base_diff: true,
         }))
@@ -190,7 +205,7 @@ impl AgentAdapter for Agy {
         _cwd: &Path,
         _lookup: &dyn Fn(&str) -> Option<String>,
     ) -> Option<String> {
-        settings::user_statusline_command(&settings::user_settings(self.home.as_deref()?)?)
+        settings::user_statusline_command(&self.user_settings()?)
     }
 
     fn prepare_sandbox(&self, _lookup: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {

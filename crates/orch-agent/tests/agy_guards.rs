@@ -211,22 +211,38 @@ fn every_subagent_tool_is_refused_a_branch_workspace() {
         ),
         (
             "invoke_subagent",
-            json!({"Prompt": "p", "TypeName": "self"}),
-        ),
-        (
-            "invoke_subagent",
             json!({"Prompt": "p", "Workspace": "Branch"}),
         ),
     ] {
         let reason = refused(&calling(tool, args.clone()));
         assert!(reason.contains("share"), "{tool} {args}: {reason}");
     }
+}
+
+#[test]
+fn subagents_not_asking_for_a_branch_workspace_are_allowed() {
     let agy = Agy::default();
-    let sharing = calling(
-        "define_subagent",
-        json!({"Name": "x", "Workspace": "share"}),
-    );
-    assert_eq!(agy.guard_refusal(&sharing), None);
+    for (tool, args) in [
+        (
+            "invoke_subagent",
+            json!({"Prompt": "p", "TypeName": "self"}),
+        ),
+        (
+            "invoke_subagent",
+            json!({"Prompt": "p", "Workspace": "inherit"}),
+        ),
+        (
+            "define_subagent",
+            json!({"Name": "x", "Workspace": "share"}),
+        ),
+        ("manage_subagents", json!({"Subagents": [{"Name": "x"}]})),
+    ] {
+        assert_eq!(
+            agy.guard_refusal(&calling(tool, args.clone())),
+            None,
+            "{tool} {args}"
+        );
+    }
 }
 
 #[test]

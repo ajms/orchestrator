@@ -13,7 +13,7 @@ pub(super) const HOOKS_DIR: &str = ".orch-agy";
 const HOOKS_FILE: &str = ".agents/hooks.json";
 const QUESTION_TOOL: &str = "ask_question";
 pub(super) const INVOKE_SUBAGENT: &str = "invoke_subagent";
-const SHARED_WORKSPACES: [&str; 2] = ["share", "inherit"];
+pub(super) const COMMAND_ARG: &str = "CommandLine";
 pub(super) const PATH_ARGS: [&str; 7] = [
     "Path",
     "TargetFile",
@@ -124,14 +124,13 @@ pub(super) struct ToolCall {
 enum ToolClass {
     Command(&'static str),
     Write,
-    Subagent,
     Opaque,
     Other,
 }
 
 fn tool_class(name: &str) -> ToolClass {
     match name {
-        "run_command" => ToolClass::Command("CommandLine"),
+        "run_command" => ToolClass::Command(COMMAND_ARG),
         "send_command_input" => ToolClass::Command("Input"),
         "write_file"
         | "write_to_file"
@@ -140,7 +139,6 @@ fn tool_class(name: &str) -> ToolClass {
         | "multi_replace_file_content"
         | "sed_file"
         | "notebook_edit" => ToolClass::Write,
-        INVOKE_SUBAGENT | "define_subagent" | "manage_subagents" => ToolClass::Subagent,
         "run_workflow" | "schedule" | "notebook_execution" => ToolClass::Opaque,
         _ => ToolClass::Other,
     }
@@ -178,13 +176,7 @@ impl ToolCall {
                     _ => Verdict::Refuse(unknown_shape(&self.name, &PATH_ARGS)),
                 }
             }
-            ToolClass::Subagent
-                if self.name == INVOKE_SUBAGENT
-                    && !arg("Workspace").is_some_and(|ws| SHARED_WORKSPACES.contains(&ws)) =>
-            {
-                Verdict::Refuse(BRANCH_REFUSED.into())
-            }
-            ToolClass::Subagent | ToolClass::Other => Verdict::Unguarded,
+            ToolClass::Other => Verdict::Unguarded,
             ToolClass::Opaque => Verdict::Refuse(format!(
                 "orch refuses {}: it runs code orch cannot see, so this Session's Guards \
                  cannot check it. Use run_command instead.",
@@ -273,19 +265,9 @@ pub(super) fn map_hook(payload: &str) -> Result<Vec<AgentEvent>, crate::PayloadE
         Event::PreToolUse { tool_call } if tool_call.name == QUESTION_TOOL => {
             vec![AgentEvent::QuestionAsked]
         }
-        Event::PreToolUse { tool_call } => {
-            let check = tool_call.guard_check(hook.cwd);
-            std::iter::once(AgentEvent::ToolStarted {
-                tool: tool_call.name,
-                subagent: None,
-            })
-            .chain(check)
-            .collect()
+        Event::PreToolUse { .. } | Event::PostToolUse { .. } => {
+            tool_events(hook.event, hook.cwd, None)
         }
-        Event::PostToolUse { tool_call, .. } => vec![AgentEvent::ToolFinished {
-            tool: tool_call.name,
-            subagent: None,
-        }],
         Event::Stop(stop) => match stop.failure() {
             Some(error) => vec![AgentEvent::Failed {
                 kind: failure_kind(error),
@@ -302,19 +284,9 @@ fn subagent_events(hook: Hook) -> Vec<AgentEvent> {
     let id = SubagentId(hook.conversation_id);
     match hook.event {
         Event::SessionStart => vec![AgentEvent::SubagentSeen { id }],
-        Event::PreToolUse { tool_call } => {
-            let check = tool_call.guard_check(hook.cwd);
-            std::iter::once(AgentEvent::ToolStarted {
-                tool: tool_call.name,
-                subagent: Some(id),
-            })
-            .chain(check)
-            .collect()
+        Event::PreToolUse { .. } | Event::PostToolUse { .. } => {
+            tool_events(hook.event, hook.cwd, Some(id))
         }
-        Event::PostToolUse { tool_call, .. } => vec![AgentEvent::ToolFinished {
-            tool: tool_call.name,
-            subagent: Some(id),
-        }],
         Event::Stop(stop) => vec![AgentEvent::SubagentFinished {
             id,
             outcome: SubagentOutcome {
@@ -322,6 +294,25 @@ fn subagent_events(hook: Hook) -> Vec<AgentEvent> {
                 failure: bounded(&stop.error, REASON_CHARS),
                 ..SubagentOutcome::default()
             },
+        }],
+        _ => vec![],
+    }
+}
+
+fn tool_events(event: Event, cwd: Option<String>, subagent: Option<SubagentId>) -> Vec<AgentEvent> {
+    match event {
+        Event::PreToolUse { tool_call } => {
+            let check = tool_call.guard_check(cwd);
+            std::iter::once(AgentEvent::ToolStarted {
+                tool: tool_call.name,
+                subagent,
+            })
+            .chain(check)
+            .collect()
+        }
+        Event::PostToolUse { tool_call, .. } => vec![AgentEvent::ToolFinished {
+            tool: tool_call.name,
+            subagent,
         }],
         _ => vec![],
     }
