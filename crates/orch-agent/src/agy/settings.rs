@@ -5,10 +5,10 @@ use serde_json::{Value, json};
 use crate::LaunchSpec;
 use crate::shell::quote;
 
-pub(super) const SETTINGS: &str = "settings.json";
+pub(super) const SETTINGS_FILE: &str = "settings.json";
 
 pub(super) fn user_settings(home: &Path) -> Option<Value> {
-    let path = home.join(super::STATE).join(SETTINGS);
+    let path = home.join(super::STATE_DIR).join(SETTINGS_FILE);
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 

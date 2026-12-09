@@ -1,11 +1,14 @@
 Recorded with agy 1.5.26.
 
-`taps/` holds what agy's statusline sends to `orch tap --agent agy`, as real agy emitted it. Both files are copied verbatim from the hands-on probe's scrubbed samples (`docs/research/agy-probe/payloads/statusline-samples.jsonl`, lines 1 and 2):
+`taps/` holds what agy's statusline sends to `orch tap --agent agy`. The first two are copied verbatim from the hands-on probe's scrubbed samples (`docs/research/agy-probe/payloads/statusline-samples.jsonl`, lines 1 and 2):
 
 - `authenticating.json`: the first call, before agy has a Conversation (`conversation_id` empty).
 - `working.json`: the first call of a turn started with `-i`, once agy has named its Conversation.
+- `forked.json`: `working.json` with another Conversation id, as after a `/fork`. The probe recorded no fork, and a fork's tap differs only in the id, so this one is derived, not recorded.
 
-None is hand-built. Later slices add `hooks/` and more taps.
+Later slices add `hooks/` and more taps.
+
+`SETTINGS_KEYS` in `agy_launch.rs` is the key list agy 1.5.26 prints for `agy -p /config`; agy aborts on any other `--settings` key. After an agy update, run `agy -p /config` and replace the list with its top-level keys.
 
 Re-record after an agy update, outside orch (agy must be signed in, and `tmux` and `jq` on PATH):
 

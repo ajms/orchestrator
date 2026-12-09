@@ -83,11 +83,6 @@ impl Home {
             ..Agy::default()
         }
     }
-
-    fn lookup(&self) -> impl Fn(&str) -> Option<String> + use<> {
-        let home = self.path().to_string_lossy().into_owned();
-        move |key: &str| (key == "HOME").then(|| home.clone())
-    }
 }
 
 fn spec() -> LaunchSpec {
@@ -97,6 +92,10 @@ fn spec() -> LaunchSpec {
         Preset::inherit(),
     )
     .with_worktree(WORKTREE)
+}
+
+fn no_env(_: &str) -> Option<String> {
+    None
 }
 
 fn strings(args: &[&str]) -> Vec<String> {
@@ -135,11 +134,6 @@ fn launch_without_a_prompt_only_injects_settings() {
 }
 
 #[test]
-fn agy_picks_the_conversation_id_itself() {
-    assert_eq!(Home::new().agy().launch_conversation(&spec()), None);
-}
-
-#[test]
 fn the_settings_tap_orch_trust_the_worktree_and_mute_agys_notifications() {
     let settings = launched_settings(&Home::new().agy());
     assert_eq!(
@@ -170,8 +164,6 @@ fn the_settings_keep_the_users_own_permissions_and_nothing_else_of_theirs() {
         settings["permissions"],
         json!({"allow": ["command(ls)"], "deny": ["command(rm)"]})
     );
-    assert_eq!(settings["trustedWorkspaces"], json!([WORKTREE]));
-    assert_eq!(settings["notifications"], json!(false));
     assert!(settings.get("colorScheme").is_none(), "{settings}");
     let allowed: BTreeSet<&str> = SETTINGS_KEYS.into();
     for key in settings.as_object().unwrap().keys() {
@@ -208,7 +200,7 @@ fn the_users_statusline_is_read_from_agys_settings() {
     );
     assert_eq!(
         home.agy()
-            .user_statusline_command(Path::new(WORKTREE), &home.lookup()),
+            .user_statusline_command(Path::new(WORKTREE), &no_env),
         Some("my-status --short".into())
     );
 }
@@ -218,7 +210,7 @@ fn without_a_user_statusline_orch_prints_its_own() {
     let home = Home::with_settings(r#"{"permissions": {}}"#);
     assert_eq!(
         home.agy()
-            .user_statusline_command(Path::new(WORKTREE), &home.lookup()),
+            .user_statusline_command(Path::new(WORKTREE), &no_env),
         None
     );
 }
@@ -231,13 +223,19 @@ fn tap(name: &str) -> String {
 }
 
 #[test]
-fn a_tap_reports_the_conversation_agy_is_in() {
-    assert_eq!(
-        Agy::default().map_tap(&tap("working")),
-        Ok(vec![AgentEvent::ConversationChanged {
-            id: ConversationId("607966c7-e574-4c6a-8c08-47602ba08868".into())
-        }])
-    );
+fn a_tap_reports_the_conversation_agy_is_in_also_after_a_fork() {
+    for (tap_name, conversation) in [
+        ("working", "607966c7-e574-4c6a-8c08-47602ba08868"),
+        ("forked", "3f1d2b8e-9a4c-4e7b-b6d5-1c2e3f4a5b6c"),
+    ] {
+        assert_eq!(
+            Agy::default().map_tap(&tap(tap_name)),
+            Ok(vec![AgentEvent::ConversationChanged {
+                id: ConversationId(conversation.into())
+            }]),
+            "{tap_name}"
+        );
+    }
 }
 
 #[test]
@@ -252,8 +250,8 @@ fn a_malformed_tap_is_an_error() {
 
 #[test]
 fn the_sandbox_lets_agy_keep_its_state_but_not_change_its_config() {
-    let home = Home::new();
-    let needs = home.agy().sandbox_needs(&home.lookup());
+    let home = Home::with_settings("{}");
+    let needs = home.agy().sandbox_needs(&no_env);
     let under = |paths: &[&str]| -> Vec<PathBuf> {
         paths.iter().map(|path| home.path().join(path)).collect()
     };
@@ -279,7 +277,7 @@ fn the_sandbox_lets_agy_keep_its_state_but_not_change_its_config() {
 #[test]
 fn a_sandboxed_launch_needs_agys_file_token() {
     let home = Home::new();
-    let refused = home.agy().prepare_sandbox(&home.lookup()).unwrap_err();
+    let refused = home.agy().prepare_sandbox(&no_env).unwrap_err();
     assert!(refused.contains("antigravity-oauth-token"), "{refused}");
     assert!(
         refused.contains("AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1"),
@@ -287,5 +285,5 @@ fn a_sandboxed_launch_needs_agys_file_token() {
     );
 
     home.seed(".gemini/antigravity-cli/antigravity-oauth-token", "{}");
-    assert_eq!(home.agy().prepare_sandbox(&home.lookup()), Ok(()));
+    assert_eq!(home.agy().prepare_sandbox(&no_env), Ok(()));
 }

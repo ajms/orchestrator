@@ -238,6 +238,7 @@ pub trait AgentAdapter {
         Ok(())
     }
 
+    /// Checks what a sandboxed launch needs on the host before the Holder spawns.
     fn prepare_sandbox(&self, _lookup: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
         Ok(())
     }

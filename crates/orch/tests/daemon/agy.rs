@@ -5,7 +5,9 @@ use crate::common::*;
 
 const AGY: &str = "[defaults.agent]\nname = \"agy\"\n";
 const TOKEN: &str = "home/.gemini/antigravity-cli/antigravity-oauth-token";
+const SETTINGS: &str = "home/.gemini/antigravity-cli/settings.json";
 const CONVERSATION: &str = "607966c7-e574-4c6a-8c08-47602ba08868";
+const FORKED: &str = "3f1d2b8e-9a4c-4e7b-b6d5-1c2e3f4a5b6c";
 
 fn agy_env() -> Env {
     let env = Env::new();
@@ -23,7 +25,7 @@ fn signed_in(env: &Env) {
 }
 
 #[tokio::test]
-async fn an_agy_session_resumes_the_conversation_its_statusline_reported() {
+async fn an_agy_session_resumes_the_conversation_its_statusline_last_reported() {
     let env = agy_env();
     signed_in(&env);
     let _daemon = env.start_daemon().await;
@@ -40,19 +42,26 @@ async fn an_agy_session_resumes_the_conversation_its_statusline_reported() {
         .await;
     assert_eq!(view.agent, "agy");
     assert_eq!(view.agent_state, Some(State::Unknown));
+    assert_eq!(view.conversation, None);
+    assert!(
+        !env.path(SETTINGS).exists(),
+        "orch wrote agy's settings.json"
+    );
     let mut pane = env.pane(&id, PANE).await;
     pane.wait_for_text("arg> -i").await;
     pane.wait_for_text("arg> Fix it").await;
 
-    pane.type_line(&format!(
-        r#"tap --agent agy {{"agent_state":"working","conversation_id":"{CONVERSATION}"}}"#
-    ))
-    .await;
-    client
-        .until(&id, "the Conversation from the tap", |view| {
-            view.conversation.as_deref() == Some(CONVERSATION)
-        })
+    for (conversation, reported) in [(CONVERSATION, "the first tap"), (FORKED, "the /fork")] {
+        pane.type_line(&format!(
+            r#"tap --agent agy {{"agent_state":"working","conversation_id":"{conversation}"}}"#
+        ))
         .await;
+        client
+            .until(&id, reported, |view| {
+                view.conversation.as_deref() == Some(conversation)
+            })
+            .await;
+    }
     pane.type_line("exit 0").await;
     client
         .until(&id, "Exited", |view| {
@@ -72,8 +81,7 @@ async fn an_agy_session_resumes_the_conversation_its_statusline_reported() {
         })
         .await;
     let mut pane = env.pane(&id, PANE).await;
-    pane.wait_for_text(&format!("conversation> {CONVERSATION}"))
-        .await;
+    pane.wait_for_text(&format!("conversation> {FORKED}")).await;
     pane.type_line("print announced").await;
     pane.wait_for_text("announced").await;
     assert!(!pane.text().contains("arg> -i"));
@@ -134,7 +142,7 @@ async fn real_agy_runs_its_prompt_in_the_sandbox_and_resumes_the_conversation() 
     env.write_config(&format!("{AGY}[defaults.agents.agy]\nbinary = {agy:?}\n"));
     env.real_bwrap();
     copy_signed_in_state(&env, &home);
-    let settings = env.path("home/.gemini/antigravity-cli/settings.json");
+    let settings = env.path(SETTINGS);
     let before = std::fs::read(&settings).unwrap();
     let _daemon = env.start_daemon().await;
     let mut client = env.client().await;

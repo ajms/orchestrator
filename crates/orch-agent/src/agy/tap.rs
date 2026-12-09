@@ -11,11 +11,10 @@ struct Tap {
 
 pub(super) fn map_tap(payload: &str) -> Result<Vec<AgentEvent>, PayloadError> {
     let tap: Tap = serde_json::from_str(payload).map_err(|err| PayloadError(err.to_string()))?;
-    Ok(Some(tap.conversation_id)
-        .filter(|id| !id.is_empty())
-        .map(|id| AgentEvent::ConversationChanged {
-            id: ConversationId(id),
-        })
-        .into_iter()
-        .collect())
+    if tap.conversation_id.is_empty() {
+        return Ok(vec![]);
+    }
+    Ok(vec![AgentEvent::ConversationChanged {
+        id: ConversationId(tap.conversation_id),
+    }])
 }

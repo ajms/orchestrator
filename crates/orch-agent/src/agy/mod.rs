@@ -9,9 +9,9 @@ use crate::{AgentAdapter, Argv, Capabilities, LaunchSpec, PayloadError, SandboxN
 
 pub const AGY: &str = "agy";
 
-const STATE: &str = ".gemini/antigravity-cli";
-const TOKEN: &str = "antigravity-oauth-token";
-const READ_ONLY: [&str; 5] = [
+const STATE_DIR: &str = ".gemini/antigravity-cli";
+const TOKEN_FILE: &str = "antigravity-oauth-token";
+const READ_ONLY_PATHS: [&str; 5] = [
     ".gemini/config",
     ".gemini/skills",
     ".gemini/plugins",
@@ -49,12 +49,6 @@ impl Agy {
     }
 }
 
-fn home(lookup: &dyn Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    lookup("HOME")
-        .filter(|home| !home.is_empty())
-        .map(PathBuf::from)
-}
-
 impl AgentAdapter for Agy {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
@@ -86,14 +80,14 @@ impl AgentAdapter for Agy {
     fn user_statusline_command(
         &self,
         _cwd: &Path,
-        lookup: &dyn Fn(&str) -> Option<String>,
+        _lookup: &dyn Fn(&str) -> Option<String>,
     ) -> Option<String> {
-        settings::user_statusline_command(&settings::user_settings(&home(lookup)?)?)
+        settings::user_statusline_command(&settings::user_settings(self.home.as_deref()?)?)
     }
 
-    fn prepare_sandbox(&self, lookup: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
-        let home = home(lookup).ok_or("agy needs HOME to be set")?;
-        let token = home.join(STATE).join(TOKEN);
+    fn prepare_sandbox(&self, _lookup: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+        let home = self.home.as_deref().ok_or("agy needs HOME to be set")?;
+        let token = home.join(STATE_DIR).join(TOKEN_FILE);
         match token.is_file() {
             true => Ok(()),
             false => Err(format!(
@@ -104,15 +98,16 @@ impl AgentAdapter for Agy {
         }
     }
 
-    fn sandbox_needs(&self, lookup: &dyn Fn(&str) -> Option<String>) -> SandboxNeeds {
-        let Some(home) = home(lookup) else {
+    fn sandbox_needs(&self, _lookup: &dyn Fn(&str) -> Option<String>) -> SandboxNeeds {
+        let Some(home) = &self.home else {
             return SandboxNeeds::default();
         };
-        let state = home.join(STATE);
+        let state = home.join(STATE_DIR);
+        let settings = state.join(settings::SETTINGS_FILE);
         SandboxNeeds {
-            writable: vec![state.clone()],
-            carve_outs: vec![state.join(settings::SETTINGS)],
-            read_only: READ_ONLY.map(|path| home.join(path)).into(),
+            writable: vec![state],
+            carve_outs: settings.exists().then_some(settings).into_iter().collect(),
+            read_only: READ_ONLY_PATHS.map(|path| home.join(path)).into(),
             ..SandboxNeeds::default()
         }
     }
