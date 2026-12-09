@@ -209,6 +209,52 @@ async fn what_only_agys_statusline_shows_reaches_the_session_even_right_after_a_
 }
 
 #[tokio::test]
+async fn an_agy_session_shows_its_context_and_tokens_but_no_cost_or_rate_limits() {
+    let env = agy_env();
+    signed_in(&env);
+    let _daemon = env.start_daemon().await;
+    let mut client = env.client().await;
+    let repo = env.repo("app");
+    let id = client.create(CreateSession::new(&repo, "Fix it")).await;
+    client
+        .until(&id, "running", |view| view.holder_pid.is_some())
+        .await;
+
+    report(&env, &id, Report::Tap, &Report::Tap.fixture("quota-used"));
+    let tapped = client
+        .until(&id, "the context gauge", |view| {
+            view.context_used_percent == Some(1.2604713439941406)
+        })
+        .await;
+    assert_eq!(tapped.cost_usd, None);
+    report(&env, &id, Report::Tap, &Report::Tap.fixture("plan-mode"));
+    let resumed = client
+        .until(&id, "the tap without a model", |view| {
+            view.mode.as_deref() == Some("plan")
+        })
+        .await;
+    assert_eq!(resumed.context_used_percent, Some(1.2604713439941406));
+
+    let report = match client.request(Request::Usage).await {
+        Ok(Reply::Usage(report)) => report,
+        other => panic!("usage failed: {other:?}"),
+    };
+    let [app] = report.per_repo.as_slice() else {
+        panic!("one Repo expected: {report:?}");
+    };
+    assert_eq!(
+        (
+            app.totals.input_tokens,
+            app.totals.output_tokens,
+            app.totals.cost_usd
+        ),
+        (13_217, 1, 0.0)
+    );
+    settled(&mut client).await;
+    assert!(client.rate_limits.is_empty(), "{:?}", client.rate_limits);
+}
+
+#[tokio::test]
 async fn an_agy_session_running_outside_its_worktree_is_errored_with_where_it_runs() {
     let env = agy_env();
     signed_in(&env);

@@ -11,12 +11,13 @@ What agy's statusline sends to `orch tap --agent agy`. Copied verbatim from `sta
 - `question.json` [5]: an `ask_question` is open (`tool_use` without `tool_confirmation_pending`).
 - `subagent-working.json` [6] and `subagent-idle.json` [7]: the parent Conversation while its Subagent is `running`; agy shows the parent `idle` while it waits.
 - `titled.json` [9]: idle, after agy named the Conversation `Reply With Ok`.
-- `plan-mode.json` [8] and `accept-edits-mode.json` [10]: idle after Shift+Tab into plan and accept-edits mode (`cycle_mode`). In default mode the field is absent, as in every other tap here.
+- `plan-mode.json` [8] and `accept-edits-mode.json` [10]: idle after Shift+Tab into plan and accept-edits mode (`cycle_mode`). `plan-mode.json` also has `model: null` and a 0 `context_window_size`, as agy reports right after a resume. In default mode the field is absent, as in every other tap here.
 
 Derived, not recorded:
 
 - `forked.json`: `working.json` with another Conversation id, as after a `/fork`. A fork's tap differs only in the id.
 - `ready.json`: `authenticating.json` with `agent_state: "idle"`: agy launched without a prompt, ready and still without a Conversation. The probe always launched with a prompt.
+- `quota-used.json`: `idle.json` with one `quota` entry used to 0.25 and a real reset time. On the probe's account every entry stayed `1`, reset at the epoch.
 
 ## `hooks/`
 
@@ -61,6 +62,7 @@ Checklist after an agy update (each needs a real, signed-in agy, so none runs he
 - agy still accepts the `PreToolUse` hook's `timeout` orch writes (`GUARD_HOOK_TIMEOUT`, 604860 s) and holds a hook that long: `cli.log` shows no parse error for `.orch-agy/.agents/hooks.json`, and a Guard prompt left open for a few minutes still gets its answer through.
 - The argument names of `write_to_file`, `replace_file_content`, `multi_replace_file_content`, `sed_file`, `notebook_edit` and `send_command_input`, and the default `Workspace` of `invoke_subagent` (above).
 - `agy -p /config`'s key list (below).
+- Whether a `quota` entry in the statusline now names its window (5-hour or weekly); until it does, orch maps none (`quota-used.json`).
 
 `SETTINGS_KEYS` in `agy_launch.rs` is the key list agy 1.5.26 prints for `agy -p /config`; agy aborts on any other `--settings` key. After an agy update, run `agy -p /config` and replace the list with its top-level keys.
 

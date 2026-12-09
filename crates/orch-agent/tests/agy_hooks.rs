@@ -40,7 +40,12 @@ fn tap_and_mode(name: &str) -> Vec<AgentEvent> {
 fn tap(name: &str) -> Vec<AgentEvent> {
     tap_and_mode(name)
         .into_iter()
-        .filter(|event| !matches!(event, AgentEvent::ModeChanged { .. }))
+        .filter(|event| {
+            !matches!(
+                event,
+                AgentEvent::ModeChanged { .. } | AgentEvent::UsageSample(_)
+            )
+        })
         .collect()
 }
 

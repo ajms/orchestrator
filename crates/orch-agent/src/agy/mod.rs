@@ -90,6 +90,7 @@ impl AgentAdapter for Agy {
         Capabilities {
             hooks: true,
             resume: true,
+            usage: true,
             modes: true,
             guards: true,
             titles: true,
