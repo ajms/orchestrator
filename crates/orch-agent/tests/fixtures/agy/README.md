@@ -26,7 +26,8 @@ What agy sends to `orch hook --agent agy`: the `payload` of lines in `hooks-one-
 - `session-start.json` [1], `pre-invocation.json` [2], `post-invocation.json` [3], `stop.json` [4]: a turn without tools.
 - `pre-tool-use.json` [5], `post-tool-use.json` [6]: `write_file`.
 - `ask-question.json` [13]: `PreToolUse` of `ask_question`.
-- `subagent-session-start.json` [17], `subagent-pre-tool-use.json` [20], `subagent-stop.json` [24]: a Subagent's own hooks (`conversationId != rootConversationId`).
+- `subagent-session-start.json` [17], `subagent-pre-tool-use.json` [20], `subagent-stop.json` [25]: a Subagent's own hooks (`conversationId != rootConversationId`). Its `Stop` has `fullyIdle: true` while the parent still waits.
+- `subagent-run.jsonl` [15–25]: one line per hook, in the order the probe captured them: the parent's `invoke_subagent` `PreToolUse` and `PostToolUse` (whose `result` names the child), the child's `SessionStart` and `PreInvocation`, the parent's `Stop` waiting on it, the child's `write_file` and `send_message` calls with a `PostInvocation` between, and the child's `Stop`.
 - `stop-waiting-on-subagent.json` [19]: the parent's `Stop` with `fullyIdle: false` while its Subagent runs.
 - `run-command.json` [7], `read-file.json` [9], `edit-file.json` [11], `invoke-subagent.json` [15]: `PreToolUse` of `run_command` (`CommandLine`), `read_file`, `edit_file` (`Path`) and an `invoke_subagent` with `Workspace: "inherit"`.
 
@@ -36,7 +37,16 @@ Derived, for cases the probe didn't capture:
 - `stop-error.json`: `stop.json` with `terminationReason: "ERROR"` and an `error`. agy's docs describe it; the probe couldn't provoke one.
 - `session-start-in-worktree.json`: `session-start.json` as agy sends it with orch's hooks dir: `workspacePaths` gains `<Worktree>/.orch-agy`, after the Worktree.
 - `session-start-outside-worktree.json`, `pre-tool-use-outside-worktree.json`: an extra workspace sorts first, so agy runs there instead of the Worktree.
+- `stop-after-subagent.json`: `stop-waiting-on-subagent.json` with `fullyIdle: true`, the parent's second `Stop` once it read its Subagent's reply. The probe saw it but didn't keep it.
+- `subagent-stop-error.json`: `subagent-stop.json` with `terminationReason: "ERROR"` and an `error`. The probe saw no Subagent fail.
 - `invoke-subagent-branch.json`: `invoke-subagent.json` with `Workspace: "branch"`, which orch refuses. The probe ran one, but its payload wasn't kept.
+
+## `transcripts/`
+
+What agy writes to `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl`, one step per line.
+
+- `sample.jsonl`: recorded, `docs/research/agy-probe/payloads/transcript_full-sample.jsonl` verbatim. One line per step kind and status the probe saw, picked from a root Conversation, so its `step_index`es skip and its results don't belong to its calls.
+- `subagent.jsonl`: derived, not recorded: the transcript of the Subagent in `hooks/subagent-run.jsonl` (write `sub.txt`, `send_message` pong, reply pong), built from the shapes of `sample.jsonl`. The probe kept no Subagent's transcript; whether a Subagent's first step is a `USER_INPUT` with `<USER_REQUEST>` is unconfirmed.
 
 `agy_guards.rs` also renames the tool of `edit-file.json` to each other file-writing tool agy 1.5.26 advertises (`write_to_file`, `replace_file_content`, `multi_replace_file_content`, `sed_file`, `notebook_edit`). Only `write_file` and `edit_file` were seen in hooks, both with `Path`. orch reads a write's file from any of `Path`, `TargetFile`, `AbsolutePath`, `File`, `FilePath`, `TargetPath`, `NotebookPath`, and denies a write with none of them. `send_command_input` wasn't seen either; orch assumes its typed text is `Input` and denies it otherwise. Check both when a model that uses them is recorded.
 
@@ -72,6 +82,6 @@ Re-record after an agy update, outside orch (agy must be signed in, and `tmux` a
 ORCH_REAL_AGY=1 crates/orch-agent/tests/fixtures/agy/record.sh
 ```
 
-`record.sh` runs agy in a detached tmux pane, in a throwaway git repo, with `--settings` pointing the statusline at `capture.sh` and trusting that repo, and `--add-dir` loading the hooks dir orch ships (every event → `capture.sh`, tool events through a `"*"` matcher). It prompts agy with `-i`, waits until agy is idle in a Conversation and `Stop` has fired, writes `taps/{authenticating,working,idle}.json` and `hooks/{session-start-in-worktree,pre-invocation,post-invocation,stop}.json` scrubbed of emails, the user, `$HOME` and the scratch dir, and removes the Conversation with `agy conversations clean`. The other fixtures need a permission prompt, a question or a Subagent answered by hand; re-take those from a probe. A new recording has a new Conversation id, so update the ids the tests expect. It uses the user's own `~/.gemini` (agy can't be pointed elsewhere), but `--settings` writes nothing there.
+`record.sh` runs agy in a detached tmux pane, in a throwaway git repo, with `--settings` pointing the statusline at `capture.sh` and trusting that repo, and `--add-dir` loading the hooks dir orch ships (every event → `capture.sh`, tool events through a `"*"` matcher). It prompts agy with `-i`, waits until agy is idle in a Conversation and `Stop` has fired, writes `taps/{authenticating,working,idle}.json` and `hooks/{session-start-in-worktree,pre-invocation,post-invocation,stop}.json` scrubbed of emails, the user, `$HOME` and the scratch dir, and removes the Conversation with `agy conversations clean`. The other fixtures need a permission prompt, a question or a Subagent answered by hand; re-take those from a probe. For Subagents, prompt agy to start one with `Workspace: "inherit"` and wait for its answer; keep every hook from the parent's `invoke_subagent` to its last `Stop` as `subagent-run.jsonl`, and the child's `transcript_full.jsonl` as `transcripts/subagent.jsonl`. A new recording has a new Conversation id, so update the ids the tests expect. It uses the user's own `~/.gemini` (agy can't be pointed elsewhere), but `--settings` writes nothing there.
 
 `ORCH_REAL_AGY=1 cargo test -p orch --test daemon real_agy` launches the `agy` on PATH through the Daemon in the real Sandbox, with a throwaway `HOME` seeded from the user's `antigravity-oauth-token`, `cache/onboarding.json` and `settings.json`. It is skipped without either, and isn't run in CI.

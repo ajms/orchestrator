@@ -115,6 +115,12 @@ impl SessionStatus {
         }
     }
 
+    pub fn type_subagent(&mut self, id: &SubagentId, agent_type: String) {
+        if let Some(subagent) = self.subagent_mut(id) {
+            subagent.agent_type = agent_type;
+        }
+    }
+
     pub fn take_attention(&mut self) -> Vec<Attention> {
         std::mem::take(&mut self.raised)
     }

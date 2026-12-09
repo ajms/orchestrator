@@ -545,13 +545,20 @@ fn describe_subagents(live: &mut Live, events: &[AgentEvent]) {
             } => id,
             _ => continue,
         };
-        let undescribed = live
+        let Some(row) = live
             .status
             .subagents()
             .iter()
-            .any(|subagent| &subagent.id == id && subagent.description.is_empty());
+            .find(|subagent| &subagent.id == id)
+        else {
+            continue;
+        };
+        let (undescribed, untyped) = (row.description.is_empty(), row.agent_type.is_empty());
         if let Some(description) = transcripts.describe(id).filter(|_| undescribed) {
             live.status.describe_subagent(id, description);
+        }
+        if let Some(agent_type) = transcripts.agent_type(id).filter(|_| untyped) {
+            live.status.type_subagent(id, agent_type);
         }
     }
 }

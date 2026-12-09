@@ -1,17 +1,18 @@
 use std::path::Path;
 
-use orch_core::{AgentEvent, ConversationId};
+use orch_core::{AgentEvent, ConversationId, SubagentId, SubagentOutcome};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::GUARD_HOOK_TIMEOUT;
+use crate::bounded::{REASON_CHARS, bounded};
 use crate::failure::failure_kind;
 use crate::shell::quote;
 
 pub(super) const HOOKS_DIR: &str = ".orch-agy";
 const HOOKS_FILE: &str = ".agents/hooks.json";
 const QUESTION_TOOL: &str = "ask_question";
-const INVOKE_SUBAGENT: &str = "invoke_subagent";
+pub(super) const INVOKE_SUBAGENT: &str = "invoke_subagent";
 const SHARED_WORKSPACES: [&str; 2] = ["share", "inherit"];
 const PATH_ARGS: [&str; 7] = [
     "Path",
@@ -221,12 +222,7 @@ pub(super) fn map_hook(payload: &str) -> Result<Vec<AgentEvent>, crate::PayloadE
     let hook: Hook =
         serde_json::from_str(payload).map_err(|err| crate::PayloadError(err.to_string()))?;
     if hook.conversation_id != hook.root_conversation_id {
-        return Ok(match hook.event {
-            Event::PreToolUse { tool_call } => {
-                tool_call.guard_check(hook.cwd).into_iter().collect()
-            }
-            _ => vec![],
-        });
+        return Ok(subagent_events(hook));
     }
     let cwd = hook
         .workspace_paths
@@ -267,6 +263,43 @@ pub(super) fn map_hook(payload: &str) -> Result<Vec<AgentEvent>, crate::PayloadE
         _ => vec![],
     };
     Ok(cwd.into_iter().chain(events).collect())
+}
+
+fn subagent_events(hook: Hook) -> Vec<AgentEvent> {
+    let id = SubagentId(hook.conversation_id);
+    match hook.event {
+        Event::SessionStart => vec![AgentEvent::SubagentStarted {
+            id,
+            agent_type: String::new(),
+            description: String::new(),
+        }],
+        Event::PreToolUse { tool_call } => {
+            let check = tool_call.guard_check(hook.cwd);
+            std::iter::once(AgentEvent::ToolStarted {
+                tool: tool_call.name,
+                subagent: Some(id),
+            })
+            .chain(check)
+            .collect()
+        }
+        Event::PostToolUse { tool_call } => vec![AgentEvent::ToolFinished {
+            tool: tool_call.name,
+            subagent: Some(id),
+        }],
+        Event::Stop {
+            termination_reason,
+            error,
+            ..
+        } => vec![AgentEvent::SubagentFinished {
+            id,
+            outcome: SubagentOutcome {
+                errored: termination_reason == "ERROR" || !error.trim().is_empty(),
+                failure: bounded(&error, REASON_CHARS),
+                ..SubagentOutcome::default()
+            },
+        }],
+        _ => vec![],
+    }
 }
 
 pub(super) fn hooks_file(orch_program: &str, session: &str) -> Value {

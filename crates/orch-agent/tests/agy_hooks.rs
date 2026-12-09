@@ -1,7 +1,9 @@
 use std::path::Path;
 
 use orch_agent::{AgentAdapter, Agy, GUARD_WAIT, LaunchSpec, Preset, ProfileRender};
-use orch_core::{AgentEvent, ConversationId, FailureKind, PermissionMode, SessionId};
+use orch_core::{
+    AgentEvent, ConversationId, FailureKind, PermissionMode, SessionId, SubagentId, SubagentOutcome,
+};
 use serde_json::{Value, json};
 
 const SESSION: &str = "5f0c6a52-6a3e-4d3b-9d7e-0b1f8c1e2a90";
@@ -101,15 +103,83 @@ fn hooks_report_the_turn_of_the_root_conversation() {
     }
 }
 
+const CHILD: &str = "1d1ad019-d431-4d3c-9480-f0f69995ee39";
+
+fn subagent_run() -> Vec<String> {
+    let run = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/agy/hooks/subagent-run.jsonl"),
+    )
+    .unwrap();
+    run.lines().map(String::from).collect()
+}
+
 #[test]
-fn a_subagents_hooks_report_nothing_but_its_guard_checks_yet() {
-    for name in ["subagent-session-start", "subagent-stop"] {
-        assert_eq!(hook(name), vec![], "{name}");
-    }
-    assert!(matches!(
-        hook("subagent-pre-tool-use").as_slice(),
-        [AgentEvent::GuardCheck { .. }]
-    ));
+fn a_subagent_run_is_its_own_row_and_never_ends_the_sessions_turn() {
+    let child = || Some(SubagentId(CHILD.into()));
+    let events: Vec<AgentEvent> = subagent_run()
+        .iter()
+        .flat_map(|payload| Agy::default().map_hook(payload).unwrap())
+        .filter(|event| {
+            !matches!(
+                event,
+                AgentEvent::RunningIn { .. } | AgentEvent::GuardCheck { .. }
+            )
+        })
+        .collect();
+    assert_eq!(
+        events,
+        [
+            AgentEvent::ToolStarted {
+                tool: "invoke_subagent".into(),
+                subagent: None,
+            },
+            AgentEvent::ToolFinished {
+                tool: "invoke_subagent".into(),
+                subagent: None,
+            },
+            AgentEvent::SubagentStarted {
+                id: SubagentId(CHILD.into()),
+                agent_type: String::new(),
+                description: String::new(),
+            },
+            AgentEvent::ToolStarted {
+                tool: "write_file".into(),
+                subagent: child(),
+            },
+            AgentEvent::ToolFinished {
+                tool: "write_file".into(),
+                subagent: child(),
+            },
+            AgentEvent::ToolStarted {
+                tool: "send_message".into(),
+                subagent: child(),
+            },
+            AgentEvent::ToolFinished {
+                tool: "send_message".into(),
+                subagent: child(),
+            },
+            AgentEvent::SubagentFinished {
+                id: SubagentId(CHILD.into()),
+                outcome: SubagentOutcome::default(),
+            },
+        ]
+    );
+    assert_eq!(hook("stop-after-subagent"), [AgentEvent::TurnEnded]);
+}
+
+#[test]
+fn a_subagent_that_stopped_on_an_error_is_errored_without_failing_the_session() {
+    assert_eq!(
+        hook("subagent-stop-error"),
+        [AgentEvent::SubagentFinished {
+            id: SubagentId(CHILD.into()),
+            outcome: SubagentOutcome {
+                errored: true,
+                failure: Some("model request failed: 503 Service Unavailable".into()),
+                ..SubagentOutcome::default()
+            },
+        }]
+    );
 }
 
 #[test]

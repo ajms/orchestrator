@@ -1,5 +1,7 @@
+use orch_core::TranscriptEntry;
 use orch_protocol::{
     AgentStateView as State, CreateSession, GuardChoice, GuardKindView, PhaseView, Reply, Request,
+    SubagentStateView,
 };
 
 use crate::bwrap::bwrap_runs;
@@ -206,6 +208,146 @@ async fn what_only_agys_statusline_shows_reaches_the_session_even_right_after_a_
         Some(State::Idle),
         "a stale tap overrode Stop"
     );
+}
+
+const CHILD: &str = "1d1ad019-d431-4d3c-9480-f0f69995ee39";
+
+fn subagent_run() -> Vec<String> {
+    std::fs::read_to_string(format!(
+        "{}/../orch-agent/tests/fixtures/agy/hooks/subagent-run.jsonl",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap()
+    .lines()
+    .map(String::from)
+    .collect()
+}
+
+async fn agy_session<'a>(
+    env: &'a Env,
+    client: &mut TestClient,
+) -> (orch_core::SessionId, impl Fn(&str) + use<'a>) {
+    let id = client
+        .create(CreateSession::new(env.repo("app"), "Fix it"))
+        .await;
+    let view = client
+        .until(&id, "running", |view| view.holder_pid.is_some())
+        .await;
+    let worktree = view.worktree.to_string_lossy().into_owned();
+    let home = format!("{}/", env.path("home").display());
+    let session = id.clone();
+    let reported = move |payload: &str| {
+        let payload = payload
+            .replace(PROBE_WORKTREE, &worktree)
+            .replace("~/", &home);
+        report(env, &session, Report::Hook, &payload);
+    };
+    (id, reported)
+}
+
+#[tokio::test]
+async fn an_agy_subagent_is_a_row_with_its_role_and_a_live_transcript_while_its_session_works() {
+    let env = agy_env();
+    signed_in(&env);
+    let _daemon = env.start_daemon().await;
+    let mut client = env.client().await;
+    let (id, reported) = agy_session(&env, &mut client).await;
+
+    for payload in subagent_run() {
+        reported(&payload);
+    }
+    let view = client
+        .until(&id, "the Subagent done", |view| {
+            view.subagents.iter().any(|subagent| subagent.finished())
+        })
+        .await;
+    let row = &view.subagents[0];
+    assert_eq!(
+        (
+            row.id.as_str(),
+            row.agent_type.as_str(),
+            row.description.as_str(),
+            row.state,
+        ),
+        (CHILD, "self", "File Creator", SubagentStateView::Done)
+    );
+    assert_eq!(
+        view.agent_state,
+        Some(State::Working),
+        "agy's Stops before the root is fully idle ended the turn"
+    );
+
+    let transcript = env.path(&format!(
+        "home/.gemini/antigravity-cli/brain/{CHILD}/.system_generated/logs/transcript_full.jsonl"
+    ));
+    std::fs::create_dir_all(transcript.parent().unwrap()).unwrap();
+    std::fs::copy(
+        format!(
+            "{}/../orch-agent/tests/fixtures/agy/transcripts/subagent.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        ),
+        &transcript,
+    )
+    .unwrap();
+    client
+        .request(Request::SubscribeSubagent {
+            session: id.clone(),
+            subagent: CHILD.into(),
+        })
+        .await
+        .unwrap();
+    client
+        .until_received("the transcript", |client| !client.transcripts.is_empty())
+        .await;
+    assert_eq!(
+        client.transcripts[0].entries.first(),
+        Some(&TranscriptEntry::Prompt {
+            text: "Create the file sub.txt containing \"pong\", then reply \"pong\".".into()
+        })
+    );
+
+    reported(&Report::Hook.fixture("stop-after-subagent"));
+    client
+        .until(&id, "the root fully idle", |view| {
+            view.agent_state == Some(State::Idle)
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn an_agy_subagent_that_starts_before_its_invocation_returns_is_named_and_can_error() {
+    let env = agy_env();
+    signed_in(&env);
+    let _daemon = env.start_daemon().await;
+    let mut client = env.client().await;
+    let (id, reported) = agy_session(&env, &mut client).await;
+    let run = subagent_run();
+    let (invoked, child_started, child_tool) = (&run[1], &run[2], &run[5]);
+
+    reported(child_started);
+    reported(invoked);
+    reported(child_tool);
+    client
+        .until(&id, "the named Subagent", |view| {
+            view.subagents.iter().any(|subagent| {
+                subagent.agent_type == "self" && subagent.description == "File Creator"
+            })
+        })
+        .await;
+
+    reported(&Report::Hook.fixture("subagent-stop-error"));
+    let view = client
+        .until(&id, "the Subagent errored", |view| {
+            view.subagents.iter().any(|subagent| subagent.finished())
+        })
+        .await;
+    let row = &view.subagents[0];
+    assert_eq!(row.state, SubagentStateView::Errored);
+    assert_eq!(
+        row.failure.as_deref(),
+        Some("model request failed: 503 Service Unavailable")
+    );
+    assert_ne!(view.agent_state, Some(State::Errored));
 }
 
 #[tokio::test]

@@ -1,5 +1,6 @@
 mod hooks;
 mod settings;
+mod subagents;
 mod tap;
 
 use std::path::{Path, PathBuf};
@@ -9,8 +10,9 @@ use serde_json::json;
 
 use crate::{
     AgentAdapter, Argv, Capabilities, GuardAnswer, LaunchSpec, PayloadError, ProfileRender,
-    SandboxNeeds,
+    SandboxNeeds, SubagentTranscripts,
 };
+use subagents::{AgySubagentTranscripts, BRAIN_DIR};
 
 pub const AGY: &str = "agy";
 
@@ -43,6 +45,10 @@ impl Default for Agy {
 }
 
 impl Agy {
+    fn brain(&self) -> Option<PathBuf> {
+        Some(self.home.as_deref()?.join(STATE_DIR).join(BRAIN_DIR))
+    }
+
     fn settings(&self, spec: &LaunchSpec) -> (serde_json::Value, Vec<String>) {
         let user = self.home.as_deref().and_then(settings::user_settings);
         settings::launch_settings(spec, user.as_ref())
@@ -94,7 +100,8 @@ impl AgentAdapter for Agy {
             modes: true,
             guards: true,
             titles: true,
-            ..Capabilities::default()
+            subagents: true,
+            transcripts: true,
         }
     }
 
@@ -143,6 +150,17 @@ impl AgentAdapter for Agy {
 
     fn map_tap(&self, payload: &str) -> Result<Vec<AgentEvent>, PayloadError> {
         tap::map_tap(payload)
+    }
+
+    fn subagent_transcripts(
+        &self,
+        _lookup: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<Box<dyn SubagentTranscripts>> {
+        Some(Box::new(AgySubagentTranscripts::new(self.brain()?)))
+    }
+
+    fn agent_dirs(&self, _lookup: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+        self.brain().into_iter().collect()
     }
 
     fn user_statusline_command(

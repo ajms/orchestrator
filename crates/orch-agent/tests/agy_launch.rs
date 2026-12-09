@@ -257,6 +257,19 @@ fn the_sandbox_lets_agy_keep_its_state_but_not_change_its_config() {
 }
 
 #[test]
+fn agys_own_dir_is_its_brain_where_it_keeps_artifacts_and_transcripts() {
+    let home = Home::new();
+    assert_eq!(
+        home.agy().agent_dirs(&no_env),
+        [home.path().join(".gemini/antigravity-cli/brain")]
+    );
+    assert_eq!(
+        Agy::default().agent_dirs(&no_env),
+        Vec::<std::path::PathBuf>::new()
+    );
+}
+
+#[test]
 fn a_sandboxed_launch_needs_agys_file_token() {
     let home = Home::new();
     let refused = home.agy().prepare_sandbox(&no_env).unwrap_err();
