@@ -50,6 +50,19 @@ What agy writes to `~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/
 
 `agy_guards.rs` also renames the tool of `edit-file.json` to each other file-writing tool agy 1.5.26 advertises (`write_to_file`, `replace_file_content`, `multi_replace_file_content`, `sed_file`, `notebook_edit`). Only `write_file` and `edit_file` were seen in hooks, both with `Path`. orch reads a write's file from any of `Path`, `TargetFile`, `AbsolutePath`, `File`, `FilePath`, `TargetPath`, `NotebookPath`, and denies a write with none of them. `send_command_input` wasn't seen either; orch assumes its typed text is `Input` and denies it otherwise. Check both when a model that uses them is recorded.
 
+## `print/`
+
+What a headless `agy -p "" --input-format stream-json --output-format stream-json` prints, one event per line, as orch's Draft reads it.
+
+- `draft.jsonl`: recorded, `docs/research/agy-probe/payloads/print-stream-json-input.jsonl` verbatim: a one-line stdin turn answered `A`.
+- `plan-mode.jsonl`: recorded, `payloads/print-stream-json.jsonl` verbatim: a `--mode plan` print run that wrote its `implementation_plan.md` into its own `brain/` dir. The probe cut its `init` line short while scrubbing it, so that line isn't JSON; orch skips such lines.
+
+Derived, for cases the probe didn't capture:
+
+- `error.jsonl`: `draft.jsonl` ending in a `result` with `status: "ERROR"` and an `error` string. agy's docs describe a model error as exit 3 with an `AGY_ERROR:` line on stderr; the shape of `error` is a guess.
+- `timeout.jsonl`: `draft.jsonl` cut off after a first `text_delta`, its `result` carrying the partial `response` and `finished_reason: "print_timeout"`, as agy's docs describe for `--print-timeout` (exit 3).
+- `denied.jsonl`: `payloads/print-json-denied.json`'s `result` (from `--output-format json`) as a stream-json `result`: an empty `response` with `denied_actions`.
+
 ## Permission rules
 
 What the probe confirmed of agy 1.5.26's rule syntax in `permissions.allow`/`deny`/`ask`:
@@ -72,6 +85,7 @@ Checklist after an agy update (each needs a real, signed-in agy, so none runs he
 - agy still accepts the `PreToolUse` hook's `timeout` orch writes (`GUARD_HOOK_TIMEOUT`, 604860 s) and holds a hook that long: `cli.log` shows no parse error for `.orch-agy/.agents/hooks.json`, and a Guard prompt left open for a few minutes still gets its answer through.
 - The argument names of `write_to_file`, `replace_file_content`, `multi_replace_file_content`, `sed_file`, `notebook_edit` and `send_command_input`, and the default `Workspace` of `invoke_subagent` (above).
 - `agy -p /config`'s key list (below).
+- `--print-timeout` still takes a Go duration (`agy --help` 1.5.26: `default 0s`), a timed-out print run still exits 3 with `finished_reason: "print_timeout"`, and what an `ERROR` `result`'s `error` looks like (`print/`).
 - Whether a `quota` entry in the statusline now names its window (5-hour or weekly); until it does, orch maps none (`quota-used.json`).
 
 `SETTINGS_KEYS` in `agy_launch.rs` is the key list agy 1.5.26 prints for `agy -p /config`; agy aborts on any other `--settings` key. After an agy update, run `agy -p /config` and replace the list with its top-level keys.
@@ -82,6 +96,6 @@ Re-record after an agy update, outside orch (agy must be signed in, and `tmux` a
 ORCH_REAL_AGY=1 crates/orch-agent/tests/fixtures/agy/record.sh
 ```
 
-`record.sh` runs agy in a detached tmux pane, in a throwaway git repo, with `--settings` pointing the statusline at `capture.sh` and trusting that repo, and `--add-dir` loading the hooks dir orch ships (every event → `capture.sh`, tool events through a `"*"` matcher). It prompts agy with `-i`, waits until agy is idle in a Conversation and `Stop` has fired, writes `taps/{authenticating,working,idle}.json` and `hooks/{session-start-in-worktree,pre-invocation,post-invocation,stop}.json` scrubbed of emails, the user, `$HOME` and the scratch dir, and removes the Conversation with `agy conversations clean`. The other fixtures need a permission prompt, a question or a Subagent answered by hand; re-take those from a probe. For Subagents, prompt agy to start one with `Workspace: "inherit"` and wait for its answer; keep every hook from the parent's `invoke_subagent` to its last `Stop` as `subagent-run.jsonl`, and the child's `transcript_full.jsonl` as `transcripts/subagent.jsonl`. A new recording has a new Conversation id, so update the ids the tests expect. It uses the user's own `~/.gemini` (agy can't be pointed elsewhere), but `--settings` writes nothing there.
+`record.sh` runs agy in a detached tmux pane, in a throwaway git repo, with `--settings` pointing the statusline at `capture.sh` and trusting that repo, and `--add-dir` loading the hooks dir orch ships (every event → `capture.sh`, tool events through a `"*"` matcher). It prompts agy with `-i`, waits until agy is idle in a Conversation and `Stop` has fired, writes `taps/{authenticating,working,idle}.json` and `hooks/{session-start-in-worktree,pre-invocation,post-invocation,stop}.json` scrubbed of emails, the user, `$HOME` and the scratch dir, and removes the Conversation with `agy conversations clean`. It then runs a Draft as orch does (no hooks dir, plan mode, one stream-json stdin line), checks that it fired no hook, writes `print/draft.jsonl` and cleans that Conversation too. The other fixtures need a permission prompt, a question or a Subagent answered by hand; re-take those from a probe. For Subagents, prompt agy to start one with `Workspace: "inherit"` and wait for its answer; keep every hook from the parent's `invoke_subagent` to its last `Stop` as `subagent-run.jsonl`, and the child's `transcript_full.jsonl` as `transcripts/subagent.jsonl`. A new recording has a new Conversation id, so update the ids the tests expect. It uses the user's own `~/.gemini` (agy can't be pointed elsewhere), but `--settings` writes nothing there.
 
 `ORCH_REAL_AGY=1 cargo test -p orch --test daemon real_agy` launches the `agy` on PATH through the Daemon in the real Sandbox, with a throwaway `HOME` seeded from the user's `antigravity-oauth-token`, `cache/onboarding.json` and `settings.json`. It is skipped without either, and isn't run in CI.

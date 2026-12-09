@@ -633,6 +633,83 @@ async fn the_daemon_log_names_each_preset_rule_agy_launches_without() {
     assert!(!logged.contains("git push"), "{logged}");
 }
 
+const CLEANED: &str = "cleaned-conversations";
+
+async fn agy_session_in_conversation(
+    env: &Env,
+    client: &mut TestClient,
+) -> (orch_core::SessionId, std::path::PathBuf) {
+    let id = client
+        .create(CreateSession::new(env.repo("app"), "Fix it"))
+        .await;
+    client
+        .until(&id, "running", |view| view.holder_pid.is_some())
+        .await;
+    report(env, &id, Report::Tap, &Report::Tap.fixture("working"));
+    let view = client
+        .until(&id, "a Conversation", |view| view.conversation.is_some())
+        .await;
+    (id, view.worktree)
+}
+
+async fn agy_draft(client: &mut TestClient, id: &orch_core::SessionId) -> Result<Reply, String> {
+    client
+        .request(Request::Draft {
+            session: id.clone(),
+            mode: orch_protocol::LandingMode::Squash,
+        })
+        .await
+        .map_err(|err| match err {
+            orch_protocol::RequestError::Refused { message } => message,
+            other => format!("{other:?}"),
+        })
+}
+
+#[tokio::test]
+async fn an_agy_draft_reads_its_base_diff_from_a_stream_json_line_and_its_conversation_is_cleaned()
+{
+    let env = agy_env();
+    signed_in(&env);
+    let _daemon = env.start_daemon().await;
+    let mut client = env.client().await;
+    let (id, worktree) = agy_session_in_conversation(&env, &mut client).await;
+    let conversation = client.sessions[&id].conversation.clone();
+    commit(&worktree, "committed.txt", "on the branch\n");
+    std::fs::write(worktree.join("untracked.txt"), "not yet added\n").unwrap();
+
+    let Ok(Reply::Drafted { title, body }) = agy_draft(&mut client, &id).await else {
+        panic!("agy drafts");
+    };
+
+    assert_eq!(title, "Drafted from nothing");
+    assert!(body.contains("commit message"), "{body}");
+    assert!(body.contains("?? untracked.txt"), "{body}");
+    assert!(body.contains("+on the branch"), "{body}");
+    assert_eq!(
+        std::fs::read_to_string(worktree.join(CLEANED)).unwrap(),
+        "fake-draft\n"
+    );
+    assert_eq!(client.sessions[&id].conversation, conversation);
+}
+
+#[tokio::test]
+async fn a_failed_agy_draft_is_an_error_and_its_conversation_is_still_cleaned() {
+    let env = agy_env();
+    signed_in(&env);
+    let _daemon = env.start_daemon().await;
+    let mut client = env.client().await;
+    let (id, worktree) = agy_session_in_conversation(&env, &mut client).await;
+    std::fs::write(worktree.join("note.txt"), "fail the draft\n").unwrap();
+
+    let failed = agy_draft(&mut client, &id).await.unwrap_err();
+
+    assert!(failed.contains("fake-agent cannot draft"), "{failed}");
+    assert_eq!(
+        std::fs::read_to_string(worktree.join(CLEANED)).unwrap(),
+        "fake-draft\n"
+    );
+}
+
 fn real_agy() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
     if std::env::var("ORCH_REAL_AGY").as_deref() != Ok("1") {
         return None;

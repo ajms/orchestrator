@@ -15,8 +15,9 @@ mod sandbox_failure;
 mod shell;
 
 pub use agent::{
-    AgentAdapter, Argv, Capabilities, DraftRun, DraftSpec, LaunchSpec, PayloadError, ProfileRender,
-    SubagentTranscripts, TitleWatch, TranscriptRead, TranscriptReader, WorktreeRequest,
+    AgentAdapter, Argv, Capabilities, DraftOutput, DraftRun, DraftSpec, Drafted, LaunchSpec,
+    PayloadError, ProfileRender, SubagentTranscripts, TitleWatch, TranscriptRead, TranscriptReader,
+    WorktreeRequest,
 };
 pub use agy::{AGY, Agy};
 pub use claude::{CLAUDE, ClaudeCode, mode_from_name, mode_name};

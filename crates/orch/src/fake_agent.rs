@@ -16,6 +16,14 @@ pub fn run(script: Option<&Path>, agent_args: &[String]) -> ExitCode {
     if agent_args.iter().any(|arg| arg == "-p") {
         return draft(agent_args);
     }
+    if let ["conversations", "clean", "--yes", ids @ ..] = agent_args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        return clean_conversations(ids);
+    }
     disable_echo();
     announce(agent_args);
     let scripted = match script.map(std::fs::read_to_string).transpose() {
@@ -46,8 +54,6 @@ fn draft(agent_args: &[String]) -> ExitCode {
         let _ = std::fs::write("hang-draft", agent_args.join(" "));
         std::thread::sleep(Duration::from_secs(3600));
     }
-    let mut instruction = String::new();
-    let _ = std::io::stdin().read_to_string(&mut instruction);
     let value = |flag: &str| {
         agent_args
             .iter()
@@ -55,6 +61,15 @@ fn draft(agent_args: &[String]) -> ExitCode {
             .nth(1)
             .map(String::as_str)
     };
+    let stream_json = value("--input-format") == Some("stream-json");
+    let mut instruction = String::new();
+    let _ = std::io::stdin().read_to_string(&mut instruction);
+    if stream_json {
+        instruction = serde_json::from_str::<serde_json::Value>(&instruction)
+            .ok()
+            .and_then(|line| line["message"]["content"].as_str().map(String::from))
+            .unwrap_or_default();
+    }
     let forked = value("--fork").and_then(|fork| std::fs::read_to_string(fork).ok());
     let conversation = value("--resume")
         .or(forked.as_deref().and_then(|fork| fork.lines().next()))
@@ -63,19 +78,56 @@ fn draft(agent_args: &[String]) -> ExitCode {
         let _ = std::fs::create_dir_all(dir);
         let _ = std::fs::write(Path::new(dir).join("fork.jsonl"), conversation);
     }
-    if instruction.contains("fail the draft") {
+    let failed = instruction.contains("fail the draft");
+    if failed && !stream_json {
         eprintln!("fake-agent cannot draft: {}", agent_args.join(" "));
         return ExitCode::FAILURE;
     }
     let profile = std::env::var("PI_CODING_AGENT_DIR")
         .map(|profile| format!("PI_CODING_AGENT_DIR={profile}\n"))
         .unwrap_or_default();
-    print!(
+    let drafted = format!(
         "Drafted from {conversation}\n\nargs: {}\n{profile}{}\n",
         agent_args.join(" "),
         instruction.trim()
     );
-    ExitCode::SUCCESS
+    if !stream_json {
+        print!("{drafted}");
+        return ExitCode::SUCCESS;
+    }
+    let (status, response, error) = match failed {
+        true => ("ERROR", "", Some("fake-agent cannot draft")),
+        false => ("SUCCESS", drafted.as_str(), None),
+    };
+    let init = serde_json::json!({"event": "init", "conversation_id": FAKE_DRAFT, "init": {}});
+    let result = serde_json::json!({"event": "result", "result": {
+        "conversation_id": FAKE_DRAFT,
+        "status": status,
+        "response": response,
+        "error": error,
+    }});
+    println!("{init}\n{result}");
+    match failed {
+        true => ExitCode::from(3),
+        false => ExitCode::SUCCESS,
+    }
+}
+
+const FAKE_DRAFT: &str = "fake-draft";
+
+fn clean_conversations(ids: &[&str]) -> ExitCode {
+    let cleaned = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("cleaned-conversations")
+        .and_then(|mut file| ids.iter().try_for_each(|id| writeln!(file, "{id}")));
+    match cleaned {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("fake-agent: {err}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn announce(agent_args: &[String]) {

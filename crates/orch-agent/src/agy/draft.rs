@@ -1,0 +1,122 @@
+use std::time::Duration;
+
+use serde_json::{Value, json};
+
+use crate::{Argv, DraftOutput, DraftSpec, Drafted};
+
+const TIMED_OUT: &str = "print_timeout";
+
+pub(super) fn argv(program: &str, spec: &DraftSpec) -> Argv {
+    let settings = json!({
+        "trustedWorkspaces": [spec.worktree.to_string_lossy()],
+        "notifications": false,
+    });
+    Argv {
+        program: program.into(),
+        args: [
+            "-p",
+            "",
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--mode",
+            "plan",
+            "--print-timeout",
+            &format!("{}ms", print_timeout(spec.timeout).as_millis()),
+            "--settings",
+            &settings.to_string(),
+        ]
+        .map(String::from)
+        .into(),
+    }
+}
+
+fn print_timeout(daemon: Duration) -> Duration {
+    (daemon * 9 / 10).max(Duration::from_millis(1))
+}
+
+pub(super) fn input(text: &str) -> String {
+    format!(
+        "{}\n",
+        json!({"event": "user", "message": {"content": text}})
+    )
+}
+
+pub(super) fn read(program: &str, output: &DraftOutput) -> Drafted {
+    let events: Vec<Value> = output
+        .stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str(line).ok())
+        .collect();
+    let conversation = events.iter().rev().find_map(conversation_id);
+    let result = events
+        .iter()
+        .rev()
+        .find_map(|event| match event["event"] == "result" {
+            true => Some(&event["result"]),
+            false => None,
+        });
+    Drafted {
+        text: text(result, output),
+        cleanup: conversation.map(|id| Argv {
+            program: program.into(),
+            args: ["conversations", "clean", "--yes", id]
+                .map(String::from)
+                .into(),
+        }),
+    }
+}
+
+fn conversation_id(event: &Value) -> Option<&str> {
+    [
+        &event["conversation_id"],
+        &event["result"]["conversation_id"],
+        &event["step_update"]["conversation_id"],
+    ]
+    .into_iter()
+    .find_map(Value::as_str)
+    .filter(|id| !id.is_empty())
+}
+
+fn text(result: Option<&Value>, output: &DraftOutput) -> Result<String, String> {
+    let stderr = output.stderr.trim();
+    let Some(result) = result else {
+        return Err(format!("agy's draft ended without a result: {stderr}"));
+    };
+    if result["finished_reason"] == TIMED_OUT {
+        return Err("agy's draft timed out before it finished".into());
+    }
+    if result["status"] == "ERROR" {
+        let error = match &result["error"] {
+            Value::String(error) => error.clone(),
+            Value::Null => stderr.into(),
+            error => error.to_string(),
+        };
+        return Err(format!("agy's draft failed: {error}"));
+    }
+    if output.status != Some(0) {
+        return Err(format!("agy's draft failed: {stderr}"));
+    }
+    let response = result["response"].as_str().unwrap_or_default();
+    if response.trim().is_empty() {
+        return Err(format!("agy drafted nothing{}", denied(result)));
+    }
+    Ok(response.into())
+}
+
+fn denied(result: &Value) -> String {
+    let names: Vec<&str> = result["denied_actions"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|action| action["display_name"].as_str())
+        .collect();
+    match names.is_empty() {
+        true => String::new(),
+        false => format!(
+            "; it was refused tools it can't ask for in a Draft: {}",
+            names.join(", ")
+        ),
+    }
+}

@@ -1,4 +1,5 @@
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use orch_core::{
     AgentEvent, ConversationId, PermissionMode, SessionId, SessionStatus, SubagentId,
@@ -104,6 +105,7 @@ pub struct DraftSpec {
     pub conversation: ConversationId,
     pub worktree: PathBuf,
     pub scratch: Option<PathBuf>,
+    pub timeout: Duration,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +113,19 @@ pub struct DraftRun {
     pub argv: Argv,
     pub env: Vec<(String, String)>,
     pub pipe_base_diff: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DraftOutput {
+    pub status: Option<i32>,
+    pub stdout: String,
+    pub stderr: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Drafted {
+    pub text: Result<String, String>,
+    pub cleanup: Option<Argv>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,6 +201,24 @@ pub trait AgentAdapter {
         _lookup: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Option<DraftRun>, String> {
         Ok(None)
+    }
+
+    fn draft_input(&self, input: &str) -> String {
+        input.into()
+    }
+
+    fn read_draft(&self, output: &DraftOutput) -> Drafted {
+        let text = match output.status {
+            Some(0) => Ok(output.stdout.clone()),
+            _ => Err(format!(
+                "the Agent's draft failed: {}",
+                output.stderr.trim()
+            )),
+        };
+        Drafted {
+            text,
+            cleanup: None,
+        }
     }
 
     fn map_hook(&self, _payload: &str) -> Result<Vec<AgentEvent>, PayloadError> {

@@ -50,6 +50,7 @@ impl Setup {
             conversation: ConversationId(CONVERSATION.into()),
             worktree: WORKTREE.into(),
             scratch: Some(self.scratch.path().into()),
+            timeout: std::time::Duration::from_secs(180),
         };
         Pi::default()
             .draft(&spec, &|key| match key {
@@ -128,6 +129,7 @@ fn a_pi_draft_needs_a_scratch_dir() {
         conversation: ConversationId(CONVERSATION.into()),
         worktree: WORKTREE.into(),
         scratch: None,
+        timeout: std::time::Duration::from_secs(180),
     };
 
     assert!(Pi::default().needs_draft_scratch());

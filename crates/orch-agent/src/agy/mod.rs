@@ -1,3 +1,4 @@
+mod draft;
 mod hooks;
 mod settings;
 mod subagents;
@@ -9,8 +10,8 @@ use orch_core::{AgentEvent, ConversationId, PermissionMode};
 use serde_json::json;
 
 use crate::{
-    AgentAdapter, Argv, Capabilities, GuardAnswer, LaunchSpec, PayloadError, ProfileRender,
-    SandboxNeeds, SubagentTranscripts,
+    AgentAdapter, Argv, Capabilities, DraftOutput, DraftRun, DraftSpec, Drafted, GuardAnswer,
+    LaunchSpec, PayloadError, ProfileRender, SandboxNeeds, SubagentTranscripts,
 };
 use subagents::{AgySubagentTranscripts, BRAIN_DIR};
 
@@ -121,6 +122,26 @@ impl AgentAdapter for Agy {
     ) -> Option<Argv> {
         let mode = spec.preset.resume_mode(observed_mode);
         Some(self.interactive(spec, mode, &["--conversation", conversation.as_str()]))
+    }
+
+    fn draft(
+        &self,
+        spec: &DraftSpec,
+        _lookup: &dyn Fn(&str) -> Option<String>,
+    ) -> Result<Option<DraftRun>, String> {
+        Ok(Some(DraftRun {
+            argv: draft::argv(&self.program, spec),
+            env: Vec::new(),
+            pipe_base_diff: true,
+        }))
+    }
+
+    fn draft_input(&self, input: &str) -> String {
+        draft::input(input)
+    }
+
+    fn read_draft(&self, output: &DraftOutput) -> Drafted {
+        draft::read(&self.program, output)
     }
 
     fn launch_warnings(&self, spec: &LaunchSpec) -> Vec<String> {

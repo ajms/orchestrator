@@ -24,6 +24,7 @@ fn a_draft_reads_conversations_from_the_agent_profile() {
         conversation: ConversationId("c1".into()),
         worktree: "/tree".into(),
         scratch: None,
+        timeout: std::time::Duration::from_secs(180),
     };
     let lookup = |key: &str| (key == "HOME").then(|| "/home/dev".to_string());
     let run = ClaudeCode::default()
@@ -194,6 +195,7 @@ fn draft_forks_the_conversation_in_print_mode_without_our_hooks() {
         conversation: conversation(),
         worktree: "/repos/app/.orchestrator/worktrees/fix".into(),
         scratch: None,
+        timeout: std::time::Duration::from_secs(180),
     };
     assert!(!ClaudeCode::default().needs_draft_scratch());
     let run = ClaudeCode::default()

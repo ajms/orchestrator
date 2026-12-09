@@ -1,5 +1,5 @@
 #!/bin/bash
-# Records agy's statusline taps into taps/ and its hooks into hooks/. Runs real, signed-in agy in a tmux pane, outside orch.
+# Records agy's statusline taps into taps/, its hooks into hooks/ and a Draft's print output into print/. Runs real, signed-in agy in a tmux pane, outside orch.
 # Usage: ORCH_REAL_AGY=1 crates/orch-agent/tests/fixtures/agy/record.sh
 set -euo pipefail
 [ "${ORCH_REAL_AGY:-}" = 1 ] || { echo "set ORCH_REAL_AGY=1 to run real agy" >&2; exit 0; }
@@ -52,4 +52,15 @@ hook PreInvocation pre-invocation
 hook PostInvocation post-invocation
 hook Stop stop
 agy conversations clean --yes "$conversation" >/dev/null || echo "remove Conversation $conversation yourself" >&2
+
+# A Draft as orch runs it: a fresh plan-mode print run without the hooks dir, its input one stream-json line.
+hooked=$(wc -l < "$hooks")
+draft_settings=$(jq -cn --arg ws "$ws" '{trustedWorkspaces: [$ws], notifications: false}')
+jq -cn '{event: "user", message: {content: "Write a git commit message for adding a.txt. Reply with the commit message only.\n\nDiff:\n+a\n"}}' |
+  (cd "$ws" && agy -p "" --input-format stream-json --output-format stream-json --mode plan \
+    --print-timeout 120000ms --settings "$draft_settings") | scrub > "$here/print/draft.jsonl" ||
+  echo "the Draft exited with $?" >&2
+[ "$(wc -l < "$hooks")" = "$hooked" ] || echo "the Draft fired hooks" >&2
+drafted=$(jq -r 'select(.event == "result") | .result.conversation_id' "$here/print/draft.jsonl" | tail -n1)
+[ -z "$drafted" ] || agy conversations clean --yes "$drafted" >/dev/null || echo "remove Conversation $drafted yourself" >&2
 echo "recorded with $(agy --version): $(wc -l < "$ORCH_CAPTURE") taps, $(wc -l < "$hooks") hooks from Conversation $conversation"

@@ -80,6 +80,7 @@ fn an_agent_without_resume_restarts_in_a_fresh_conversation() {
         conversation: conversation(),
         worktree: "/repos/app".into(),
         scratch: None,
+        timeout: std::time::Duration::from_secs(180),
     };
     assert_eq!(Bare.draft(&draft, &|_| None), Ok(None));
 }

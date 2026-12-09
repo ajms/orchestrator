@@ -1,0 +1,4 @@
+{"event": "init", "conversation_id": "ab45db98-6c4c-40d7-8219-e5d9974ebb83", "init": {"model": "gemini-3.8-flash-low", "cwd": "<probe>/ws1", "tools": "<60 names, see agy-probe.md>", "permission_mode": "request-review"}}
+{"event": "step_update", "step_update": {"conversation_id": "ab45db98-6c4c-40d7-8219-e5d9974ebb83", "step_index": 0, "state": "DONE", "step_type": "user_input"}}
+{"event": "step_update", "step_update": {"conversation_id": "ab45db98-6c4c-40d7-8219-e5d9974ebb83", "step_index": 1, "state": "ACTIVE", "step_type": "agent_response", "text_delta": "Add agy"}}
+{"event": "result", "result": {"conversation_id": "ab45db98-6c4c-40d7-8219-e5d9974ebb83", "status": "SUCCESS", "response": "Add agy", "duration_seconds": 162.001, "num_turns": 1, "finished_reason": "print_timeout", "usage": {"input_tokens": 4660, "output_tokens": 2, "thinking_tokens": 0, "cache_read_tokens": 3570, "total_tokens": 4662}}}
