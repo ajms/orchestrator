@@ -90,7 +90,7 @@ fn hooks_report_the_turn_of_the_root_conversation() {
         ),
         ("ask-question", vec![AgentEvent::QuestionAsked]),
         ("stop", vec![AgentEvent::TurnEnded]),
-        ("stop-waiting-on-subagent", vec![]),
+        ("stop-waiting-on-subagent", vec![AgentEvent::TurnContinues]),
         (
             "stop-error",
             vec![AgentEvent::Failed {
@@ -137,11 +137,10 @@ fn a_subagent_run_is_its_own_row_and_never_ends_the_sessions_turn() {
                 tool: "invoke_subagent".into(),
                 subagent: None,
             },
-            AgentEvent::SubagentStarted {
+            AgentEvent::SubagentSeen {
                 id: SubagentId(CHILD.into()),
-                agent_type: String::new(),
-                description: String::new(),
             },
+            AgentEvent::TurnContinues,
             AgentEvent::ToolStarted {
                 tool: "write_file".into(),
                 subagent: child(),
@@ -179,6 +178,29 @@ fn a_subagent_that_stopped_on_an_error_is_errored_without_failing_the_session() 
                 ..SubagentOutcome::default()
             },
         }]
+    );
+}
+
+#[test]
+fn a_stop_with_an_error_fails_the_root_and_errors_a_subagent_alike() {
+    let with_error_only = |name: &str| {
+        let mut stop: Value = serde_json::from_str(&fixture("hooks", name)).unwrap();
+        stop["terminationReason"] = "NO_TOOL_CALL".into();
+        stop["error"] = "model call failed: 429 Too Many Requests".into();
+        Agy::default().map_hook(&stop.to_string()).unwrap()
+    };
+    assert!(
+        with_error_only("stop").contains(&AgentEvent::Failed {
+            kind: FailureKind::RateLimited
+        }),
+        "the root"
+    );
+    assert!(
+        matches!(
+            &with_error_only("subagent-stop-error")[..],
+            [AgentEvent::SubagentFinished { outcome, .. }] if outcome.errored
+        ),
+        "a Subagent"
     );
 }
 

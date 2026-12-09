@@ -42,17 +42,46 @@ fn activity_events_make_the_agent_working() {
             tool: bash,
             subagent: main,
         },
-        AgentEvent::SubagentStarted {
-            id: SubagentId("a1".into()),
-            agent_type: "Explore".into(),
-            description: "find things".into(),
-        },
         AgentEvent::PermissionDenied,
     ];
     for event in events {
         let mut status = idle_session();
         status.feed_event(event.clone());
         assert_eq!(status.agent_state(), Some(AgentState::Working), "{event:?}");
+    }
+}
+
+#[test]
+fn a_subagents_events_leave_the_sessions_own_state_alone() {
+    let a1 = || SubagentId("a1".into());
+    let events = [
+        AgentEvent::SubagentStarted {
+            id: a1(),
+            agent_type: "Explore".into(),
+            description: "find things".into(),
+        },
+        AgentEvent::SubagentSeen { id: a1() },
+        AgentEvent::ToolStarted {
+            tool: "Grep".into(),
+            subagent: Some(a1()),
+        },
+        AgentEvent::ToolFinished {
+            tool: "Grep".into(),
+            subagent: Some(a1()),
+        },
+    ];
+    let sessions: [(fn() -> SessionStatus, AgentState); 2] = [
+        (idle_session, AgentState::Idle),
+        (needs_input_session, AgentState::NeedsInput),
+    ];
+    for (session, state) in sessions {
+        for event in &events {
+            let mut status = session();
+            status.take_attention();
+            status.feed_event(event.clone());
+            assert_eq!(status.agent_state(), Some(state), "{event:?}");
+            assert_eq!(status.take_attention(), vec![], "{event:?}");
+        }
     }
 }
 
@@ -131,6 +160,7 @@ fn bookkeeping_events_keep_the_agent_state() {
             input_json: "{}".into(),
             cwd: None,
         },
+        AgentEvent::TurnContinues,
     ];
     for event in events {
         let mut status = idle_session();

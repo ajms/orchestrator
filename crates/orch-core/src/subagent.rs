@@ -70,6 +70,19 @@ pub struct Subagent {
 }
 
 impl Subagent {
+    pub(crate) fn running(id: SubagentId, at: Instant) -> Self {
+        Self {
+            id,
+            agent_type: String::new(),
+            description: String::new(),
+            tool_count: 0,
+            state: SubagentState::Working,
+            started_at: Some(at),
+            duration: None,
+            outcome: SubagentOutcome::default(),
+        }
+    }
+
     pub fn finished(&self) -> bool {
         self.state != SubagentState::Working
     }

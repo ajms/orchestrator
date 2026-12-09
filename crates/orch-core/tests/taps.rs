@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use common::*;
 use orch_core::{
     AgentEvent, AgentState, Attention, ConversationId, Effect, FailureKind, Observation,
-    SessionStatus, TAP_SETTLE,
+    ROOT_STOP_WAIT, SessionStatus, SubagentId, SubagentOutcome, TAP_SETTLE,
 };
 
 fn tap(status: &mut SessionStatus, event: AgentEvent) {
@@ -253,4 +253,139 @@ fn a_held_tap_that_a_hook_overtook_changes_nothing() {
     race.settle();
     assert_eq!(race.status.agent_state(), Some(AgentState::Idle));
     assert_eq!(race.status.take_attention(), vec![]);
+}
+
+struct SubagentTurn {
+    status: SessionStatus,
+    at: Instant,
+}
+
+impl SubagentTurn {
+    fn after_its_subagent_stopped(opener: AgentEvent) -> Self {
+        let mut status = working_session();
+        let at = Instant::now();
+        let child = || SubagentId("child".into());
+        for event in [
+            opener,
+            AgentEvent::SubagentSeen { id: child() },
+            AgentEvent::SubagentFinished {
+                id: child(),
+                outcome: SubagentOutcome::default(),
+            },
+        ] {
+            status.observe(Observation::Agent(event), at);
+        }
+        status.take_attention();
+        Self { status, at }
+    }
+
+    fn openers() -> [(&'static str, AgentEvent); 2] {
+        [
+            (
+                "the root's Stop before it is fully idle",
+                AgentEvent::TurnContinues,
+            ),
+            (
+                "a Subagent of this turn",
+                AgentEvent::SubagentSeen {
+                    id: SubagentId("child".into()),
+                },
+            ),
+        ]
+    }
+
+    fn idle_tap(&mut self, after: Duration) {
+        self.status
+            .observe_tap(AgentEvent::TurnEnded, self.at + after);
+    }
+
+    fn root_stops(&mut self, after: Duration) {
+        self.status
+            .observe(Observation::Agent(AgentEvent::TurnEnded), self.at + after);
+    }
+
+    fn tick(&mut self, after: Duration) {
+        self.status.tick(self.at + after, Duration::MAX);
+    }
+}
+
+#[test]
+fn an_idle_tap_after_a_subagent_waits_for_the_roots_last_stop() {
+    for (case, opener) in SubagentTurn::openers() {
+        let mut turn = SubagentTurn::after_its_subagent_stopped(opener);
+        turn.idle_tap(2 * TAP_SETTLE);
+        turn.tick(3 * TAP_SETTLE);
+        assert_eq!(
+            turn.status.agent_state(),
+            Some(AgentState::Working),
+            "{case}"
+        );
+        assert_eq!(turn.status.take_attention(), vec![], "{case}");
+
+        turn.root_stops(4 * TAP_SETTLE);
+        turn.tick(4 * TAP_SETTLE + ROOT_STOP_WAIT);
+        assert_eq!(turn.status.agent_state(), Some(AgentState::Idle), "{case}");
+        assert_eq!(
+            turn.status.take_attention(),
+            vec![Attention::TurnEnded],
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn an_idle_tap_after_the_roots_last_stop_changes_nothing() {
+    for (case, opener) in SubagentTurn::openers() {
+        let mut turn = SubagentTurn::after_its_subagent_stopped(opener);
+        turn.root_stops(TAP_SETTLE);
+        turn.idle_tap(3 * TAP_SETTLE);
+        turn.tick(3 * TAP_SETTLE + ROOT_STOP_WAIT);
+        assert_eq!(turn.status.agent_state(), Some(AgentState::Idle), "{case}");
+        assert_eq!(
+            turn.status.take_attention(),
+            vec![Attention::TurnEnded],
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn an_esc_during_a_subagent_run_ends_the_turn_once_no_stop_comes() {
+    for (case, opener) in SubagentTurn::openers() {
+        let mut turn = SubagentTurn::after_its_subagent_stopped(opener);
+        turn.idle_tap(2 * TAP_SETTLE);
+        turn.tick(2 * TAP_SETTLE + ROOT_STOP_WAIT - ms(1));
+        assert_eq!(
+            turn.status.agent_state(),
+            Some(AgentState::Working),
+            "{case}"
+        );
+
+        turn.tick(2 * TAP_SETTLE + ROOT_STOP_WAIT);
+        assert_eq!(turn.status.agent_state(), Some(AgentState::Idle), "{case}");
+        assert_eq!(
+            turn.status.take_attention(),
+            vec![Attention::TurnEnded],
+            "{case}"
+        );
+    }
+}
+
+#[test]
+fn a_subagents_hooks_keep_an_idle_tap_waiting_for_the_root() {
+    let [(_, opener), _] = SubagentTurn::openers();
+    let mut turn = SubagentTurn::after_its_subagent_stopped(opener);
+    turn.idle_tap(2 * TAP_SETTLE);
+    let later = 2 * TAP_SETTLE + ROOT_STOP_WAIT / 2;
+    turn.status.observe(
+        Observation::Agent(AgentEvent::ToolStarted {
+            tool: "write_file".into(),
+            subagent: Some(SubagentId("child".into())),
+        }),
+        turn.at + later,
+    );
+    turn.tick(2 * TAP_SETTLE + ROOT_STOP_WAIT);
+    assert_eq!(turn.status.agent_state(), Some(AgentState::Working));
+    turn.tick(later + ROOT_STOP_WAIT);
+    assert_eq!(turn.status.agent_state(), Some(AgentState::Idle));
 }

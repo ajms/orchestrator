@@ -128,3 +128,22 @@ fn a_resumed_subagent_runs_again_in_its_own_row() {
     assert_eq!(status.subagents()[0].outcome, SubagentOutcome::default());
     assert_eq!(status.subagents()[0].duration, None);
 }
+
+#[test]
+fn a_subagent_seen_again_keeps_its_row_and_how_it_ended() {
+    let a1 = || SubagentId("a1".into());
+    let mut status = working_session();
+    status.feed_event(AgentEvent::SubagentSeen { id: a1() });
+    assert_eq!(rows(&status), [("a1", 0, SubagentState::Working)]);
+
+    status.feed_event(tool_in("a1"));
+    let outcome = SubagentOutcome {
+        errored: true,
+        ..SubagentOutcome::default()
+    };
+    status.feed_event(finished("a1", outcome.clone()));
+    status.feed_event(AgentEvent::SubagentSeen { id: a1() });
+
+    assert_eq!(rows(&status), [("a1", 1, SubagentState::Errored)]);
+    assert_eq!(status.subagents()[0].outcome, outcome);
+}

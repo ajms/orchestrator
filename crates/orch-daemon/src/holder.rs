@@ -307,7 +307,7 @@ impl Daemon {
                         &mut conversations,
                         &mut usage,
                     );
-                    describe_subagents(live, &events);
+                    name_subagents(live);
                     attach_named_subagents(live, &events);
                     if let Some(guard) = guard {
                         decide_guard(live, adapter.as_ref(), guard, &events, now);
@@ -372,6 +372,9 @@ impl Daemon {
                 .position(|pending| pending.id == guard)
                 .ok_or("no such Guard prompt is pending")?;
             let pending = live.prompts.remove(at);
+            if live.prompts.is_empty() {
+                live.status.observe(Observation::UserInput, Instant::now());
+            }
             let answer = match choice {
                 GuardChoice::AllowOnce => GuardAnswer::Proceed,
                 GuardChoice::AllowForSession => {
@@ -533,32 +536,36 @@ fn guard_check(capabilities: Capabilities, events: &[AgentEvent]) -> Option<Guar
     })
 }
 
-fn describe_subagents(live: &mut Live, events: &[AgentEvent]) {
+fn name_subagents(live: &mut Live) {
     let Some(transcripts) = &live.transcripts else {
         return;
     };
-    for event in events {
-        let id = match event {
-            AgentEvent::SubagentStarted { id, .. } => id,
-            AgentEvent::ToolStarted {
-                subagent: Some(id), ..
-            } => id,
-            _ => continue,
-        };
-        let Some(row) = live
-            .status
-            .subagents()
-            .iter()
-            .find(|subagent| &subagent.id == id)
-        else {
-            continue;
-        };
-        let (undescribed, untyped) = (row.description.is_empty(), row.agent_type.is_empty());
-        if let Some(description) = transcripts.describe(id).filter(|_| undescribed) {
-            live.status.describe_subagent(id, description);
+    let names: Vec<_> = live
+        .status
+        .subagents()
+        .iter()
+        .filter(|row| row.description.is_empty() || row.agent_type.is_empty())
+        .map(|row| {
+            let description = row
+                .description
+                .is_empty()
+                .then(|| transcripts.describe(&row.id))
+                .flatten();
+            let agent_type = row
+                .agent_type
+                .is_empty()
+                .then(|| transcripts.agent_type(&row.id))
+                .flatten();
+            (row.id.clone(), description, agent_type)
+        })
+        .collect();
+    for (id, description, agent_type) in names {
+        if let Some(description) = description {
+            live.record.plan.attach_named(&id.0, &description);
+            live.status.describe_subagent(&id, description);
         }
-        if let Some(agent_type) = transcripts.agent_type(id).filter(|_| untyped) {
-            live.status.type_subagent(id, agent_type);
+        if let Some(agent_type) = agent_type {
+            live.status.set_subagent_type(&id, agent_type);
         }
     }
 }

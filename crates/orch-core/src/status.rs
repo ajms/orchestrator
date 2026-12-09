@@ -9,6 +9,7 @@ use crate::{
 };
 
 pub const TAP_SETTLE: Duration = Duration::from_secs(1);
+pub const ROOT_STOP_WAIT: Duration = Duration::from_secs(10);
 
 type PrCondition = fn(&PrStatus) -> bool;
 
@@ -28,7 +29,8 @@ pub struct SessionStatus {
     raised: Vec<Attention>,
     tap_raised: bool,
     settling_since: Option<Instant>,
-    held_tap: Option<AgentEvent>,
+    held_tap: Option<(AgentEvent, Instant)>,
+    turn_open: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,6 +63,7 @@ impl SessionStatus {
             tap_raised: false,
             settling_since: None,
             held_tap: None,
+            turn_open: false,
         }
     }
 
@@ -115,7 +118,7 @@ impl SessionStatus {
         }
     }
 
-    pub fn type_subagent(&mut self, id: &SubagentId, agent_type: String) {
+    pub fn set_subagent_type(&mut self, id: &SubagentId, agent_type: String) {
         if let Some(subagent) = self.subagent_mut(id) {
             subagent.agent_type = agent_type;
         }
@@ -173,13 +176,25 @@ impl SessionStatus {
             .is_some_and(|since| at < since + TAP_SETTLE);
         self.held_tap = None;
         match self.tap_allowed(event) {
-            Some(event) if settling => {
-                self.held_tap = Some(event);
+            Some(event) if settling || self.awaits_root_stop(&event) => {
+                self.held_tap = Some((event, at));
                 Vec::new()
             }
             Some(event) => self.apply(Observation::Agent(event), at, Source::Tapped),
             None => Vec::new(),
         }
+    }
+
+    fn awaits_root_stop(&self, event: &AgentEvent) -> bool {
+        self.turn_open && *event == AgentEvent::TurnEnded
+    }
+
+    fn releases(&self, event: &AgentEvent, held_at: Instant, now: Instant) -> bool {
+        let settled = self
+            .settling_since
+            .is_none_or(|since| now >= since + TAP_SETTLE);
+        let quiet_since = self.last_activity.map_or(held_at, |last| last.max(held_at));
+        settled && (!self.awaits_root_stop(event) || now >= quiet_since + ROOT_STOP_WAIT)
     }
 
     fn tap_allowed(&self, event: AgentEvent) -> Option<AgentEvent> {
@@ -221,6 +236,9 @@ impl SessionStatus {
             .unwrap_or(AgentState::Starting)
             .after(&observation, self.observed);
         self.agent_state = Some(after);
+        if !matches!(after, AgentState::Working | AgentState::NeedsInput) {
+            self.turn_open = false;
+        }
         let changed = before != Some(after);
         let sets_state = match &observation {
             Observation::Agent(event) => state_after(event).is_some(),
@@ -252,11 +270,11 @@ impl SessionStatus {
     }
 
     pub fn tick(&mut self, now: Instant, stalled_after: Duration) -> Vec<Effect> {
-        let settled = self
-            .settling_since
-            .is_none_or(|since| now >= since + TAP_SETTLE);
         let effects = match self.held_tap.take() {
-            Some(event) if settled => self.observe_tap(event, now),
+            Some((event, held_at)) if self.releases(&event, held_at, now) => {
+                self.turn_open = false;
+                self.observe_tap(event, now)
+            }
             held => {
                 self.held_tap = held;
                 Vec::new()
@@ -389,28 +407,33 @@ impl SessionStatus {
             AgentEvent::ModeChanged { mode } => self.permission_mode = Some(*mode),
             AgentEvent::ConversationChanged { id } => self.conversation = Some(id.clone()),
             AgentEvent::UsageSample(sample) => self.usage = Some(sample.clone()),
+            AgentEvent::TurnContinues => self.turn_open = true,
+            AgentEvent::SubagentSeen { id } => {
+                self.turn_open = true;
+                if self.subagent_mut(id).is_none() {
+                    self.subagents.push(Subagent::running(id.clone(), at));
+                }
+            }
             AgentEvent::SubagentStarted {
                 id,
                 agent_type,
                 description,
-            } => match self.subagent_mut(id) {
-                Some(resumed) => {
-                    resumed.state = SubagentState::Working;
-                    resumed.started_at = Some(at);
-                    resumed.duration = None;
-                    resumed.outcome = SubagentOutcome::default();
+            } => {
+                self.turn_open = true;
+                match self.subagent_mut(id) {
+                    Some(resumed) => {
+                        resumed.state = SubagentState::Working;
+                        resumed.started_at = Some(at);
+                        resumed.duration = None;
+                        resumed.outcome = SubagentOutcome::default();
+                    }
+                    None => self.subagents.push(Subagent {
+                        agent_type: agent_type.clone(),
+                        description: description.clone(),
+                        ..Subagent::running(id.clone(), at)
+                    }),
                 }
-                None => self.subagents.push(Subagent {
-                    id: id.clone(),
-                    agent_type: agent_type.clone(),
-                    description: description.clone(),
-                    tool_count: 0,
-                    state: SubagentState::Working,
-                    started_at: Some(at),
-                    duration: None,
-                    outcome: SubagentOutcome::default(),
-                }),
-            },
+            }
             AgentEvent::ToolStarted {
                 subagent: Some(id), ..
             } => {

@@ -89,6 +89,10 @@ impl FollowedLines {
 }
 
 pub(crate) fn open(path: &Path, root: Option<&Path>) -> Option<File> {
+    let path = match root {
+        Some(root) => within(root, path)?,
+        None => path.to_path_buf(),
+    };
     let file = File::options()
         .read(true)
         .custom_flags((OFlag::O_NOFOLLOW | OFlag::O_NONBLOCK).bits())
@@ -105,4 +109,10 @@ pub(crate) fn open(path: &Path, root: Option<&Path>) -> Option<File> {
         }
     }
     Some(file)
+}
+
+fn within(root: &Path, path: &Path) -> Option<PathBuf> {
+    let dir = std::fs::canonicalize(path.parent()?).ok()?;
+    let name = path.file_name()?;
+    dir.starts_with(root).then(|| dir.join(name))
 }

@@ -1,11 +1,11 @@
 use std::collections::{HashMap, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use orch_core::{SubagentId, TranscriptEntry};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::hooks::INVOKE_SUBAGENT;
+use super::hooks::{Event, Hook, INVOKE_SUBAGENT, PATH_ARGS, ToolCall};
 use crate::bounded::{NAME_CHARS, bounded_line};
 use crate::key_argument::key_argument;
 use crate::lines::FollowedLines;
@@ -13,21 +13,8 @@ use crate::{SubagentTranscripts, TranscriptRead, TranscriptReader};
 
 pub(super) const BRAIN_DIR: &str = "brain";
 const MAX_ID_BYTES: usize = 200;
-const KEY_ARGUMENTS: [&str; 13] = [
-    "CommandLine",
-    "Path",
-    "TargetFile",
-    "AbsolutePath",
-    "File",
-    "FilePath",
-    "TargetPath",
-    "NotebookPath",
-    "SearchPath",
-    "Query",
-    "Url",
-    "Prompt",
-    "Message",
-];
+const COMMAND_ARG: &str = "CommandLine";
+const OTHER_KEY_ARGS: [&str; 5] = ["SearchPath", "Query", "Url", "Prompt", "Message"];
 const STEP_TIMES: [&str; 2] = ["Created At: ", "Completed At: "];
 
 #[derive(Debug, Default)]
@@ -51,30 +38,35 @@ impl AgySubagentTranscripts {
             transcripts: HashMap::new(),
         }
     }
-}
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct Hook {
-    #[serde(default)]
-    hook_event_name: String,
-    #[serde(default)]
-    conversation_id: String,
-    #[serde(default)]
-    root_conversation_id: String,
-    #[serde(default)]
-    transcript_path: Option<PathBuf>,
-    #[serde(default)]
-    tool_call: Option<ToolCall>,
-    #[serde(default)]
-    result: Option<String>,
-}
+    fn note_invocation(&mut self, call: &ToolCall, result: &str) {
+        let Some(child) = spawned_child(result) else {
+            return;
+        };
+        let arg = |key: &str| {
+            call.args
+                .get(key)
+                .and_then(Value::as_str)
+                .and_then(|value| bounded_line(value, NAME_CHARS))
+        };
+        self.invocations.insert(
+            child,
+            Invocation {
+                agent_type: arg("TypeName"),
+                role: arg("Role"),
+            },
+        );
+    }
 
-#[derive(Deserialize)]
-struct ToolCall {
-    name: String,
-    #[serde(default)]
-    args: Value,
+    fn confined(&self, id: &str, path: &Path) -> Option<PathBuf> {
+        let path = normalized(path)?;
+        let canonical = std::fs::canonicalize(&self.brain).ok();
+        [Some(&self.brain), canonical.as_ref()]
+            .into_iter()
+            .flatten()
+            .any(|brain| path.starts_with(brain.join(id)))
+            .then_some(path)
+    }
 }
 
 #[derive(Deserialize)]
@@ -90,6 +82,22 @@ fn plain_name(id: &str) -> bool {
         && !id.contains(['/', '\\', '\0'])
 }
 
+fn normalized(path: &Path) -> Option<PathBuf> {
+    let mut normal = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !normal.pop() {
+                    return None;
+                }
+            }
+            other => normal.push(other),
+        }
+    }
+    Some(normal)
+}
+
 fn spawned_child(result: &str) -> Option<SubagentId> {
     let json = &result[result.find('{')?..];
     let spawned = serde_json::Deserializer::from_str(json)
@@ -101,35 +109,26 @@ fn spawned_child(result: &str) -> Option<SubagentId> {
 
 impl SubagentTranscripts for AgySubagentTranscripts {
     fn follow(&mut self, payload: &str) {
-        let Ok(hook) = serde_json::from_str::<Hook>(payload) else {
+        let Ok(hook) = Hook::parse(payload) else {
             return;
         };
-        if hook.hook_event_name == "PostToolUse"
-            && let Some(call) = hook.tool_call.filter(|call| call.name == INVOKE_SUBAGENT)
-            && let Some(child) = hook.result.as_deref().and_then(spawned_child)
+        if let Event::PostToolUse {
+            tool_call,
+            result: Some(result),
+        } = &hook.event
+            && tool_call.name == INVOKE_SUBAGENT
         {
-            let arg = |key: &str| {
-                call.args
-                    .get(key)
-                    .and_then(Value::as_str)
-                    .and_then(|value| bounded_line(value, NAME_CHARS))
-            };
-            self.invocations.insert(
-                child,
-                Invocation {
-                    agent_type: arg("TypeName"),
-                    role: arg("Role"),
-                },
-            );
+            self.note_invocation(tool_call, result);
         }
-        let id = hook.conversation_id;
-        if id != hook.root_conversation_id
-            && plain_name(&id)
+        let id = &hook.conversation_id;
+        if hook.of_subagent()
+            && plain_name(id)
             && let Some(path) = hook
                 .transcript_path
-                .filter(|path| path.starts_with(self.brain.join(&id)))
+                .as_deref()
+                .and_then(|path| self.confined(id, path))
         {
-            self.transcripts.insert(SubagentId(id), path);
+            self.transcripts.insert(SubagentId(id.clone()), path);
         }
     }
 
@@ -187,9 +186,9 @@ impl TranscriptReader for AgyTranscriptReader {
 struct Step {
     step_index: u64,
     #[serde(rename = "type")]
-    kind: String,
+    kind: StepKind,
     #[serde(default)]
-    status: String,
+    status: StepStatus,
     #[serde(default)]
     content: String,
     #[serde(default)]
@@ -198,20 +197,39 @@ struct Step {
     tool_calls: Vec<ToolCall>,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum StepKind {
+    UserInput,
+    PlannerResponse,
+    Generic,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum StepStatus {
+    Error,
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
 impl AgyTranscriptReader {
     fn step_entries(&mut self, line: &[u8]) -> Vec<TranscriptEntry> {
         let Ok(step) = serde_json::from_slice::<Step>(line) else {
             return Vec::new();
         };
-        match step.kind.as_str() {
-            "USER_INPUT" => {
+        match step.kind {
+            StepKind::UserInput => {
                 let text = user_request(&step.content).trim().to_string();
                 (!text.is_empty())
                     .then_some(TranscriptEntry::Prompt { text })
                     .into_iter()
                     .collect()
             }
-            "PLANNER_RESPONSE" => {
+            StepKind::PlannerResponse => {
                 let text = step.content.trim();
                 let reply = (!text.is_empty()).then(|| TranscriptEntry::Text { text: text.into() });
                 let calls: Vec<TranscriptEntry> = step
@@ -230,22 +248,23 @@ impl AgyTranscriptReader {
                     .collect();
                 reply.into_iter().chain(calls).collect()
             }
-            "GENERIC" => {
+            StepKind::Generic => {
                 let Some(id) = self.pending.pop_front() else {
                     return Vec::new();
                 };
-                let text = without_step_times(&step.content);
-                let text = match text.is_empty() {
-                    true => step.error.trim().to_string(),
-                    false => text,
+                let content = without_step_times(&step.content);
+                let text = if content.is_empty() {
+                    step.error.trim().to_string()
+                } else {
+                    content
                 };
                 vec![TranscriptEntry::ToolResult {
                     id,
                     text,
-                    error: step.status == "ERROR",
+                    error: step.status == StepStatus::Error,
                 }]
             }
-            _ => Vec::new(),
+            StepKind::Other => Vec::new(),
         }
     }
 }
@@ -268,8 +287,9 @@ fn without_step_times(content: &str) -> String {
 }
 
 fn argument(args: &Value) -> Option<String> {
-    KEY_ARGUMENTS
-        .iter()
+    std::iter::once(&COMMAND_ARG)
+        .chain(&PATH_ARGS)
+        .chain(&OTHER_KEY_ARGS)
         .find_map(|key| args.get(key)?.as_str())
         .map(String::from)
         .or_else(|| key_argument(args))

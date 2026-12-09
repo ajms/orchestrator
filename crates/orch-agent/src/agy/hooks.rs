@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use orch_core::{AgentEvent, ConversationId, SubagentId, SubagentOutcome};
 use serde::Deserialize;
@@ -14,7 +14,7 @@ const HOOKS_FILE: &str = ".agents/hooks.json";
 const QUESTION_TOOL: &str = "ask_question";
 pub(super) const INVOKE_SUBAGENT: &str = "invoke_subagent";
 const SHARED_WORKSPACES: [&str; 2] = ["share", "inherit"];
-const PATH_ARGS: [&str; 7] = [
+pub(super) const PATH_ARGS: [&str; 7] = [
     "Path",
     "TargetFile",
     "AbsolutePath",
@@ -34,22 +34,34 @@ const TOOL_EVENTS: [&str; 2] = [GUARD_EVENT, "PostToolUse"];
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Hook {
+pub(super) struct Hook {
     #[serde(default)]
-    conversation_id: String,
+    pub(super) conversation_id: String,
     #[serde(default)]
-    root_conversation_id: String,
+    pub(super) root_conversation_id: String,
     #[serde(default)]
     workspace_paths: Vec<String>,
     #[serde(default)]
     cwd: Option<String>,
+    #[serde(default)]
+    pub(super) transcript_path: Option<PathBuf>,
     #[serde(flatten)]
-    event: Event,
+    pub(super) event: Event,
+}
+
+impl Hook {
+    pub(super) fn parse(payload: &str) -> Result<Self, crate::PayloadError> {
+        serde_json::from_str(payload).map_err(|err| crate::PayloadError(err.to_string()))
+    }
+
+    pub(super) fn of_subagent(&self) -> bool {
+        self.conversation_id != self.root_conversation_id
+    }
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "hookEventName")]
-enum Event {
+pub(super) enum Event {
     SessionStart,
     #[serde(rename_all = "camelCase")]
     PreInvocation {
@@ -62,25 +74,50 @@ enum Event {
     #[serde(rename_all = "camelCase")]
     PostToolUse {
         tool_call: ToolCall,
+        #[serde(default)]
+        result: Option<String>,
     },
-    #[serde(rename_all = "camelCase")]
-    Stop {
-        #[serde(default)]
-        fully_idle: bool,
-        #[serde(default)]
-        termination_reason: String,
-        #[serde(default)]
-        error: String,
-    },
+    Stop(Stop),
     #[serde(other)]
     Other,
 }
 
 #[derive(Debug, Deserialize)]
-struct ToolCall {
-    name: String,
+#[serde(rename_all = "camelCase")]
+pub(super) struct Stop {
     #[serde(default)]
-    args: Value,
+    fully_idle: bool,
+    #[serde(default)]
+    termination_reason: TerminationReason,
+    #[serde(default)]
+    error: String,
+}
+
+#[derive(Debug, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+enum TerminationReason {
+    Error,
+    #[default]
+    #[serde(other)]
+    Other,
+}
+
+impl Stop {
+    fn failure(&self) -> Option<&str> {
+        let error = self.error.trim();
+        match (&self.termination_reason, error.is_empty()) {
+            (_, false) => Some(error),
+            (TerminationReason::Error, true) => Some("unknown"),
+            (TerminationReason::Other, true) => None,
+        }
+    }
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct ToolCall {
+    pub(super) name: String,
+    #[serde(default)]
+    pub(super) args: Value,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -219,9 +256,8 @@ pub(super) fn guard_refusal(payload: &str) -> Option<String> {
 }
 
 pub(super) fn map_hook(payload: &str) -> Result<Vec<AgentEvent>, crate::PayloadError> {
-    let hook: Hook =
-        serde_json::from_str(payload).map_err(|err| crate::PayloadError(err.to_string()))?;
-    if hook.conversation_id != hook.root_conversation_id {
+    let hook = Hook::parse(payload)?;
+    if hook.of_subagent() {
         return Ok(subagent_events(hook));
     }
     let cwd = hook
@@ -246,20 +282,17 @@ pub(super) fn map_hook(payload: &str) -> Result<Vec<AgentEvent>, crate::PayloadE
             .chain(check)
             .collect()
         }
-        Event::PostToolUse { tool_call } => vec![AgentEvent::ToolFinished {
+        Event::PostToolUse { tool_call, .. } => vec![AgentEvent::ToolFinished {
             tool: tool_call.name,
             subagent: None,
         }],
-        Event::Stop {
-            termination_reason,
-            error,
-            ..
-        } if termination_reason == "ERROR" => vec![AgentEvent::Failed {
-            kind: failure_kind(if error.is_empty() { "unknown" } else { &error }),
-        }],
-        Event::Stop {
-            fully_idle: true, ..
-        } => vec![AgentEvent::TurnEnded],
+        Event::Stop(stop) => match stop.failure() {
+            Some(error) => vec![AgentEvent::Failed {
+                kind: failure_kind(error),
+            }],
+            None if stop.fully_idle => vec![AgentEvent::TurnEnded],
+            None => vec![AgentEvent::TurnContinues],
+        },
         _ => vec![],
     };
     Ok(cwd.into_iter().chain(events).collect())
@@ -268,11 +301,7 @@ pub(super) fn map_hook(payload: &str) -> Result<Vec<AgentEvent>, crate::PayloadE
 fn subagent_events(hook: Hook) -> Vec<AgentEvent> {
     let id = SubagentId(hook.conversation_id);
     match hook.event {
-        Event::SessionStart => vec![AgentEvent::SubagentStarted {
-            id,
-            agent_type: String::new(),
-            description: String::new(),
-        }],
+        Event::SessionStart => vec![AgentEvent::SubagentSeen { id }],
         Event::PreToolUse { tool_call } => {
             let check = tool_call.guard_check(hook.cwd);
             std::iter::once(AgentEvent::ToolStarted {
@@ -282,19 +311,15 @@ fn subagent_events(hook: Hook) -> Vec<AgentEvent> {
             .chain(check)
             .collect()
         }
-        Event::PostToolUse { tool_call } => vec![AgentEvent::ToolFinished {
+        Event::PostToolUse { tool_call, .. } => vec![AgentEvent::ToolFinished {
             tool: tool_call.name,
             subagent: Some(id),
         }],
-        Event::Stop {
-            termination_reason,
-            error,
-            ..
-        } => vec![AgentEvent::SubagentFinished {
+        Event::Stop(stop) => vec![AgentEvent::SubagentFinished {
             id,
             outcome: SubagentOutcome {
-                errored: termination_reason == "ERROR" || !error.trim().is_empty(),
-                failure: bounded(&error, REASON_CHARS),
+                errored: stop.failure().is_some(),
+                failure: bounded(&stop.error, REASON_CHARS),
                 ..SubagentOutcome::default()
             },
         }],

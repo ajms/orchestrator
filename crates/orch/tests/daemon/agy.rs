@@ -315,7 +315,8 @@ async fn an_agy_subagent_is_a_row_with_its_role_and_a_live_transcript_while_its_
 }
 
 #[tokio::test]
-async fn an_agy_subagent_that_starts_before_its_invocation_returns_is_named_and_can_error() {
+async fn an_agy_subagent_whose_last_tool_starts_before_its_invocation_returns_is_named_and_can_error()
+ {
     let env = agy_env();
     signed_in(&env);
     let _daemon = env.start_daemon().await;
@@ -325,8 +326,8 @@ async fn an_agy_subagent_that_starts_before_its_invocation_returns_is_named_and_
     let (invoked, child_started, child_tool) = (&run[1], &run[2], &run[5]);
 
     reported(child_started);
-    reported(invoked);
     reported(child_tool);
+    reported(invoked);
     client
         .until(&id, "the named Subagent", |view| {
             view.subagents.iter().any(|subagent| {
@@ -514,6 +515,48 @@ async fn a_guarded_agy_command_asks_the_user_and_agy_gets_their_answer() {
             .until(&id, "no Guard prompt", |view| view.guard_prompts.is_empty())
             .await;
     }
+}
+
+#[tokio::test]
+async fn answering_a_subagents_guard_prompt_lets_the_session_work_again() {
+    let env = agy_env();
+    signed_in(&env);
+    let _daemon = env.start_daemon().await;
+    let mut client = env.client().await;
+    let (id, reported) = agy_session(&env, &mut client).await;
+    let view = client
+        .until(&id, "held", |view| view.holder_pid.is_some())
+        .await;
+    for payload in &subagent_run()[..3] {
+        reported(payload);
+    }
+    let mut pushing: serde_json::Value =
+        serde_json::from_str(&pushing_from(&view.worktree)).unwrap();
+    pushing["conversationId"] = CHILD.into();
+    pushing["rootConversationId"] = "d5510a79-bb8d-4e04-b508-2c4aeb339d4c".into();
+    let mut pane = env.pane(&id, PANE).await;
+    pane.type_line(&format!("hook --agent agy {pushing}")).await;
+
+    let prompt = client
+        .until(&id, "the Subagent's Guard prompt", |view| {
+            !view.guard_prompts.is_empty() && view.agent_state == Some(State::NeedsInput)
+        })
+        .await
+        .guard_prompts[0]
+        .clone();
+    let reply = client
+        .request(Request::AnswerGuard {
+            session: id.clone(),
+            guard: prompt.id,
+            choice: GuardChoice::AllowOnce,
+        })
+        .await;
+    assert_eq!(reply, Ok(Reply::Done));
+    client
+        .until(&id, "Working again", |view| {
+            view.agent_state == Some(State::Working)
+        })
+        .await;
 }
 
 #[tokio::test]

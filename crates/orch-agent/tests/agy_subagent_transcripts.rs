@@ -1,4 +1,5 @@
 use std::io::Write;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 use orch_agent::{AgentAdapter, Agy, SubagentTranscripts, TranscriptReader};
@@ -16,16 +17,33 @@ struct Home {
 impl Home {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        Self::at(dir, home)
+    }
+
+    fn behind_a_symlink() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("real")).unwrap();
+        std::os::unix::fs::symlink("real", dir.path().join("linked")).unwrap();
+        let home = dir.path().join("linked");
+        Self::at(dir, home)
+    }
+
+    fn at(dir: tempfile::TempDir, home: PathBuf) -> Self {
         let agy = Agy {
-            home: Some(dir.path().to_path_buf()),
+            home: Some(home),
             ..Agy::default()
         };
         let transcripts = agy.subagent_transcripts(&|_| None).unwrap();
         Self { dir, transcripts }
     }
 
+    fn home(&self) -> PathBuf {
+        std::fs::canonicalize(self.dir.path()).unwrap()
+    }
+
     fn brain(&self) -> PathBuf {
-        self.dir.path().join(".gemini/antigravity-cli/brain")
+        self.home().join(".gemini/antigravity-cli/brain")
     }
 
     fn transcript_of(&self, conversation: &str) -> PathBuf {
@@ -41,9 +59,16 @@ impl Home {
     }
 
     fn follow(&mut self, payload: &str) {
-        let home = self.dir.path().to_string_lossy().into_owned();
+        let home = self.home().to_string_lossy().into_owned();
         self.transcripts
             .follow(&payload.replace("~/", &format!("{home}/")));
+    }
+
+    fn follow_transcript_at(&mut self, path: &Path) {
+        let mut hook: Value =
+            serde_json::from_str(&fixture("hooks/subagent-session-start.json")).unwrap();
+        hook["transcriptPath"] = path.to_string_lossy().into();
+        self.follow(&hook.to_string());
     }
 
     fn located(&self) -> PathBuf {
@@ -110,20 +135,78 @@ fn a_subagent_is_named_by_the_role_and_type_its_parent_invoked_it_with() {
 }
 
 #[test]
-fn a_transcript_outside_agys_brain_dir_is_not_followed() {
+fn a_transcript_outside_its_subagents_brain_dir_is_not_followed() {
     let mut home = Home::new();
     let elsewhere = home.dir.path().join("elsewhere/transcript_full.jsonl");
-    let mut hook: Value =
-        serde_json::from_str(&fixture("hooks/subagent-session-start.json")).unwrap();
-    hook["transcriptPath"] = elsewhere.to_string_lossy().into();
-    home.follow(&hook.to_string());
-    assert_eq!(home.transcripts.locate(&SubagentId(CHILD.into())), None);
+    let in_another_conversation = home
+        .brain()
+        .join(CHILD)
+        .join("..")
+        .join(PARENT)
+        .join(".system_generated/logs/transcript_full.jsonl");
+    for path in [&elsewhere, &in_another_conversation] {
+        home.follow_transcript_at(path);
+        assert_eq!(
+            home.transcripts.locate(&SubagentId(CHILD.into())),
+            None,
+            "{path:?}"
+        );
+    }
 
     let escape = home.brain().join("../../elsewhere/transcript_full.jsonl");
     place(&elsewhere, &fixture("transcripts/subagent.jsonl"));
     std::fs::create_dir_all(home.brain()).unwrap();
     let mut reader = home.transcripts.reader();
     assert_eq!(read(&mut reader, &escape), []);
+}
+
+#[test]
+fn a_transcript_reached_through_a_symlinked_dir_is_never_opened() {
+    let mut home = Home::new();
+    home.follow_run();
+    let outside = home.dir.path().join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let fifo = outside.join("transcript_full.jsonl");
+    nix::unistd::mkfifo(&fifo, nix::sys::stat::Mode::S_IRWXU).unwrap();
+    let logs = home.located().parent().unwrap().to_path_buf();
+    std::fs::create_dir_all(logs.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&outside, &logs).unwrap();
+    let writer = {
+        let fifo = fifo.clone();
+        std::thread::spawn(move || std::fs::File::options().write(true).open(fifo))
+    };
+    let blocked_on_its_reader = std::time::Duration::from_millis(200);
+    std::thread::sleep(blocked_on_its_reader);
+
+    let mut reader = home.transcripts.reader();
+    assert_eq!(read(&mut reader, &home.located()), []);
+    std::thread::sleep(blocked_on_its_reader);
+    let opened = writer.is_finished();
+
+    let _release = std::fs::File::options()
+        .read(true)
+        .custom_flags(nix::fcntl::OFlag::O_NONBLOCK.bits())
+        .open(&fifo)
+        .unwrap();
+    writer.join().unwrap().unwrap();
+    assert!(!opened, "orch opened the FIFO the symlinked dir leads to");
+}
+
+#[test]
+fn a_transcript_under_a_symlinked_home_is_followed_where_agy_reports_it() {
+    let mut home = Home::behind_a_symlink();
+    let path = home
+        .dir
+        .path()
+        .join("real/.gemini/antigravity-cli/brain")
+        .join(CHILD)
+        .join(".system_generated/logs/transcript_full.jsonl");
+    place(&path, &fixture("transcripts/subagent.jsonl"));
+    home.follow_transcript_at(&path);
+    assert_eq!(home.located(), path);
+
+    let mut reader = home.transcripts.reader();
+    assert_eq!(read(&mut reader, &path).len(), 7);
 }
 
 #[test]

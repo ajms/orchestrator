@@ -121,6 +121,7 @@ pub enum AgentEvent {
     PermissionDenied,
     QuestionAsked,
     TurnEnded,
+    TurnContinues,
     Failed {
         kind: FailureKind,
     },
@@ -138,6 +139,9 @@ pub enum AgentEvent {
         id: SubagentId,
         agent_type: String,
         description: String,
+    },
+    SubagentSeen {
+        id: SubagentId,
     },
     SubagentFinished {
         id: SubagentId,

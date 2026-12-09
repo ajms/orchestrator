@@ -35,10 +35,16 @@ impl AgentState {
 pub(crate) fn state_after(event: &AgentEvent) -> Option<AgentState> {
     match event {
         AgentEvent::SessionStarted | AgentEvent::TurnEnded => Some(AgentState::Idle),
+        AgentEvent::ToolStarted {
+            subagent: Some(_), ..
+        }
+        | AgentEvent::ToolFinished {
+            subagent: Some(_), ..
+        }
+        | AgentEvent::SubagentStarted { .. } => None,
         AgentEvent::PromptSubmitted
         | AgentEvent::ToolStarted { .. }
         | AgentEvent::ToolFinished { .. }
-        | AgentEvent::SubagentStarted { .. }
         | AgentEvent::PermissionDenied => Some(AgentState::Working),
         AgentEvent::PermissionRequested | AgentEvent::QuestionAsked => Some(AgentState::NeedsInput),
         AgentEvent::Failed { .. } => Some(AgentState::Errored),
@@ -46,6 +52,8 @@ pub(crate) fn state_after(event: &AgentEvent) -> Option<AgentState> {
         | AgentEvent::ConversationChanged { .. }
         | AgentEvent::TitleChanged { .. }
         | AgentEvent::UsageSample(_)
+        | AgentEvent::TurnContinues
+        | AgentEvent::SubagentSeen { .. }
         | AgentEvent::SubagentFinished { .. }
         | AgentEvent::GuardCheck { .. }
         | AgentEvent::RunningIn { .. } => None,
