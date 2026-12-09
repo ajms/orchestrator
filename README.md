@@ -11,6 +11,7 @@ The domain vocabulary (Session, Repo, Worktree, Landing, Preset, Guard, Trust…
 - Linux (other platforms are out of scope)
 - git ≥ 2.40
 - [Claude Code](https://docs.claude.com/en/docs/claude-code) (`claude` on `PATH`), set up as you normally use it; `orch` uses your own `~/.claude` configuration
+- optionally, Google's Antigravity CLI (`agy` 1.5 on `PATH`) to run Sessions with `[agent] name = "agy"`. `orch` never writes `~/.gemini`: each launch passes `--settings` with orch's statusline, your Worktree as a trusted workspace and your own `permissions`. The Sandbox has no keyring, so a sandboxed agy Session needs agy's file token `~/.gemini/antigravity-cli/antigravity-oauth-token`; sign in once with `AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 agy` to create it. agy Sessions resume their Conversation but show their Agent state as Unknown for now ([ADR 0023](docs/adr/0023-agy-is-configured-per-launch.md))
 - [`gh`](https://cli.github.com/), authenticated, for PR Landing and PR status
 - [bubblewrap](https://github.com/containers/bubblewrap) 0.5.0 or later (`bwrap` on `PATH`) with unprivileged user namespaces, for the Sandbox. On Ubuntu 24.04 and later, `kernel.apparmor_restrict_unprivileged_userns = 1` blocks them, so add an AppArmor profile for `bwrap`. `orch doctor` checks this.
 - a freedesktop notification daemon for desktop notifications (optional)
@@ -222,7 +223,7 @@ Per-Repo keys (valid in `[defaults]`, `[repos."<path>"]` and `.orchestrator.toml
 | `review_command` | Command shown when reviewing a Session; not allowed in `.orchestrator.toml` |
 | `sandbox` | The global switch: whether Presets that don't set `sandbox` themselves run in the Sandbox (default `true`); not allowed in `.orchestrator.toml` |
 | `[sandbox]` | `readable`, `writable` and `hidden` path lists for the [Sandbox](#sandbox); they append across layers, and a layer can't hold both this table and the `sandbox` switch |
-| `[agent]` | `name`: the Agent of new Sessions (default `claude`); a Session keeps its Agent when this changes |
+| `[agent]` | `name`: the Agent of new Sessions: `claude` (default), `pi` or `agy`; a Session keeps its Agent when this changes |
 | `[agents.<name>]` | `binary`, `args` for that Agent, e.g. `[agents.claude]`; read at every launch |
 | `[agents.<name>.env]` | Extra variables for that Agent, each `{ command = "..." }`; the Daemon runs the command at every launch, outside the Sandbox, and passes its output in (see [ADR 0015](docs/adr/0015-agent-env-comes-from-personal-commands.md)); not allowed in `.orchestrator.toml` |
 | `[presets.<name>]` | `mode`, `allow`, `deny`, `sandbox` (run the Agent in the Sandbox; default `true`) |

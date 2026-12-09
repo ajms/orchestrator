@@ -632,7 +632,8 @@ impl Daemon {
         };
         let spawned = match launch {
             Ok(launch) => {
-                let sandbox = match (prepare(&launch.adapter).await, &launch.sandbox) {
+                let prepared = prepare(&launch.adapter, launch.sandbox.is_some()).await;
+                let sandbox = match (prepared, &launch.sandbox) {
                     (Err(message), _) => Err(message),
                     (Ok(()), Some(configured)) => {
                         self.blocking_sandbox(&record, &repo, &launch.adapter, configured)
@@ -962,11 +963,17 @@ struct AgentLaunch {
     env_commands: BTreeMap<String, String>,
 }
 
-async fn prepare(adapter: &Adapter) -> Result<(), String> {
+async fn prepare(adapter: &Adapter, sandboxed: bool) -> Result<(), String> {
     let adapter = adapter.clone();
-    tokio::task::spawn_blocking(move || adapter.prepare(&xdg::process_env))
-        .await
-        .map_err(|err| err.to_string())?
+    tokio::task::spawn_blocking(move || {
+        adapter.prepare(&xdg::process_env)?;
+        match sandboxed {
+            true => adapter.prepare_sandbox(&xdg::process_env),
+            false => Ok(()),
+        }
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 async fn render_profile(

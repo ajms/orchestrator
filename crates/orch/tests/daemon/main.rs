@@ -1,4 +1,5 @@
 mod agents;
+mod agy;
 mod branch_lookup;
 mod broker;
 #[path = "../shared/bwrap.rs"]

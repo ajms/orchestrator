@@ -238,6 +238,10 @@ pub trait AgentAdapter {
         Ok(())
     }
 
+    fn prepare_sandbox(&self, _lookup: &dyn Fn(&str) -> Option<String>) -> Result<(), String> {
+        Ok(())
+    }
+
     /// Renders launch-time files into the Agent profile, after env resolution
     /// and before the Holder spawns.
     fn render_profile(

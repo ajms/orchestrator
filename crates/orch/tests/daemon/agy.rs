@@ -1,0 +1,177 @@
+use orch_protocol::{AgentStateView as State, CreateSession, PhaseView, Reply, Request};
+
+use crate::bwrap::bwrap_runs;
+use crate::common::*;
+
+const AGY: &str = "[defaults.agent]\nname = \"agy\"\n";
+const TOKEN: &str = "home/.gemini/antigravity-cli/antigravity-oauth-token";
+const CONVERSATION: &str = "607966c7-e574-4c6a-8c08-47602ba08868";
+
+fn agy_env() -> Env {
+    let env = Env::new();
+    let orch = env!("CARGO_BIN_EXE_orch");
+    env.write_config(&format!(
+        "{AGY}[defaults.agents.agy]\nbinary = {orch:?}\nargs = [\"fake-agent\", \"--\"]\n"
+    ));
+    env
+}
+
+fn signed_in(env: &Env) {
+    let token = env.path(TOKEN);
+    std::fs::create_dir_all(token.parent().unwrap()).unwrap();
+    std::fs::write(token, "{}").unwrap();
+}
+
+#[tokio::test]
+async fn an_agy_session_resumes_the_conversation_its_statusline_reported() {
+    let env = agy_env();
+    signed_in(&env);
+    let _daemon = env.start_daemon().await;
+    let mut client = env.client().await;
+    let repo = env.repo("app");
+    let create = CreateSession {
+        title: Some("Fix it".into()),
+        ..CreateSession::new(&repo, "Fix it")
+    };
+    let id = client.create(create).await;
+
+    let view = client
+        .until(&id, "running", |view| view.agent_state.is_some())
+        .await;
+    assert_eq!(view.agent, "agy");
+    assert_eq!(view.agent_state, Some(State::Unknown));
+    let mut pane = env.pane(&id, PANE).await;
+    pane.wait_for_text("arg> -i").await;
+    pane.wait_for_text("arg> Fix it").await;
+
+    pane.type_line(&format!(
+        r#"tap --agent agy {{"agent_state":"working","conversation_id":"{CONVERSATION}"}}"#
+    ))
+    .await;
+    client
+        .until(&id, "the Conversation from the tap", |view| {
+            view.conversation.as_deref() == Some(CONVERSATION)
+        })
+        .await;
+    pane.type_line("exit 0").await;
+    client
+        .until(&id, "Exited", |view| {
+            view.agent_state == Some(State::Exited)
+        })
+        .await;
+
+    let resumed = client
+        .request(Request::Resume {
+            session: id.clone(),
+        })
+        .await;
+    assert_eq!(resumed, Ok(Reply::Done));
+    client
+        .until(&id, "running again", |view| {
+            view.phase == PhaseView::Active && view.holder_pid.is_some()
+        })
+        .await;
+    let mut pane = env.pane(&id, PANE).await;
+    pane.wait_for_text(&format!("conversation> {CONVERSATION}"))
+        .await;
+    pane.type_line("print announced").await;
+    pane.wait_for_text("announced").await;
+    assert!(!pane.text().contains("arg> -i"));
+}
+
+#[tokio::test]
+async fn a_sandboxed_agy_session_without_its_file_token_is_refused_with_a_hint() {
+    let env = agy_env();
+    let _daemon = env.start_daemon().await;
+    let mut client = env.client().await;
+    let repo = env.repo("app");
+    let id = client.create(CreateSession::new(&repo, "Fix it")).await;
+
+    let view = client
+        .until(&id, "a refused launch", |view| view.error.is_some())
+        .await;
+    assert_eq!(view.agent_state, Some(State::Errored));
+    let error = view.error.unwrap_or_default();
+    assert!(
+        error.contains("AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1"),
+        "{error}"
+    );
+}
+
+fn real_agy() -> Option<(std::path::PathBuf, std::path::PathBuf)> {
+    if std::env::var("ORCH_REAL_AGY").as_deref() != Ok("1") {
+        return None;
+    }
+    let home = std::path::PathBuf::from(std::env::var_os("HOME")?);
+    let path = std::env::var_os("PATH")?;
+    let agy = std::env::split_paths(&path)
+        .map(|dir| dir.join("agy"))
+        .find(|agy| agy.is_file())?;
+    Some((agy, home))
+}
+
+fn copy_signed_in_state(env: &Env, home: &std::path::Path) {
+    for file in [
+        "antigravity-oauth-token",
+        "cache/onboarding.json",
+        "settings.json",
+    ] {
+        let target = env.path("home/.gemini/antigravity-cli").join(file);
+        std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+        std::fs::copy(home.join(".gemini/antigravity-cli").join(file), target).unwrap();
+    }
+}
+
+#[tokio::test]
+async fn real_agy_runs_its_prompt_in_the_sandbox_and_resumes_the_conversation() {
+    let Some((agy, home)) = real_agy() else {
+        return;
+    };
+    if !bwrap_runs() {
+        return;
+    }
+    let env = Env::new();
+    env.write_config(&format!("{AGY}[defaults.agents.agy]\nbinary = {agy:?}\n"));
+    env.real_bwrap();
+    copy_signed_in_state(&env, &home);
+    let settings = env.path("home/.gemini/antigravity-cli/settings.json");
+    let before = std::fs::read(&settings).unwrap();
+    let _daemon = env.start_daemon().await;
+    let mut client = env.client().await;
+    let repo = env.repo("app");
+    let id = client
+        .create(CreateSession::new(&repo, "Reply with the word ok"))
+        .await;
+
+    let started = client
+        .until(&id, "agy's Conversation", |view| {
+            view.conversation.is_some()
+        })
+        .await;
+    assert_eq!(started.agent_state, Some(State::Unknown));
+    let conversation = started.conversation;
+
+    kill(client.holder_pid(&id).unwrap(), "-KILL");
+    client
+        .until(&id, "Suspended", |view| view.phase == PhaseView::Suspended)
+        .await;
+    let resumed = client
+        .request(Request::Resume {
+            session: id.clone(),
+        })
+        .await;
+    assert_eq!(resumed, Ok(Reply::Done));
+    client
+        .until(&id, "running again", |view| {
+            view.phase == PhaseView::Active && view.holder_pid.is_some()
+        })
+        .await;
+    let switched = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        client.until(&id, "another Conversation", |view| {
+            view.conversation != conversation
+        }),
+    );
+    assert!(switched.await.is_err(), "agy resumed another Conversation");
+    assert_eq!(std::fs::read(&settings).unwrap(), before);
+}
