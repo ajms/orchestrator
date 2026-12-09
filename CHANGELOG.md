@@ -7,6 +7,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.22.1](https://github.com/ajms/orchestrator/compare/v0.22.0...v0.22.1) - 2026-12-09
+
+### Fixed
+
+- *(daemon)* draft from the prompt without a Conversation even when the Agent config is untrusted
+
+### Other
+
+- agy PR review fixes
+- agy slice 6 review fixes
+- agy slice 6
+- agy slice 5 review fixes
+- agy slice 5
+- agy slice 4
+- agy slice 3 review fixes
+- agy slice 3
+- agy slice 2 review fixes
+- agy slice 2
+- agy slice 1 review fixes
+- agy slice 1
+- agy real-agy check
+- agy slice 4 review fixes
+
 ## [0.22.0](https://github.com/ajms/orchestrator/compare/v0.21.0...v0.22.0) - 2026-11-17
 
 ### Added
