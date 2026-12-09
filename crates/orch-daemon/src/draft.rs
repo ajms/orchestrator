@@ -67,9 +67,13 @@ impl Daemon {
     ) -> Result<Reply, RequestError> {
         let (record, repo) = self.snapshot(id).ok_or(RequestError::UnknownSession)?;
         let config = self.repo_config(&repo).await?;
-        let agent = config
-            .agent(&record.agent)
-            .map_err(|_| untrusted(&repo, &config))?;
+        let agent = match config.agent(&record.agent) {
+            Ok(agent) => agent,
+            Err(_) if record.latest_conversation().is_none() => {
+                return Ok(self.default_draft(id, &record.slug).await);
+            }
+            Err(_) => return Err(untrusted(&repo, &config)),
+        };
         let adapter = adapter_for(&agent).map_err(refused)?;
         let mut spec = DraftSpec {
             timeout: self.config.draft_timeout,

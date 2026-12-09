@@ -162,6 +162,39 @@ async fn a_changed_agent_config_refuses_preset_changes_and_resume_until_approved
 }
 
 #[tokio::test]
+async fn without_a_conversation_an_untrusted_agent_config_still_drafts_from_the_prompt() {
+    let env = Env::new();
+    let _daemon = env.start_daemon().await;
+    let mut client = env.client().await;
+    let repo = trusted_repo(&env, &mut client, AGENT).await;
+    let id = running_session(
+        &env,
+        &mut client,
+        "Fix the login bug\n\nUsers are logged out",
+    )
+    .await;
+    change_repo_file(
+        &repo,
+        "[agents.claude]\nargs = [\"fake-agent\", \"--\", \"--changed\"]\n",
+    );
+
+    let drafted = client
+        .request(Request::Draft {
+            session: id,
+            mode: orch_protocol::LandingMode::Squash,
+        })
+        .await;
+
+    assert_eq!(
+        drafted,
+        Ok(Reply::Drafted {
+            title: "Fix the login bug".into(),
+            body: "Users are logged out".into(),
+        })
+    );
+}
+
+#[tokio::test]
 async fn a_changed_setup_script_refuses_retry_and_start_anyway_until_approved() {
     let env = Env::new();
     let _daemon = env.start_daemon().await;
