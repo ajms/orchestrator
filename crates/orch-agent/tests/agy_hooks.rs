@@ -33,12 +33,12 @@ fn hook_without_guard_checks(name: &str) -> Vec<AgentEvent> {
         .collect()
 }
 
-fn tap_and_mode(name: &str) -> Vec<AgentEvent> {
+fn all_tap_events(name: &str) -> Vec<AgentEvent> {
     Agy::default().map_tap(&fixture("taps", name)).unwrap()
 }
 
 fn tap(name: &str) -> Vec<AgentEvent> {
-    tap_and_mode(name)
+    all_tap_events(name)
         .into_iter()
         .filter(|event| {
             !matches!(
@@ -50,7 +50,7 @@ fn tap(name: &str) -> Vec<AgentEvent> {
 }
 
 fn tapped_mode(name: &str) -> Option<PermissionMode> {
-    tap_and_mode(name)
+    all_tap_events(name)
         .into_iter()
         .find_map(|event| match event {
             AgentEvent::ModeChanged { mode } => Some(mode),
@@ -185,6 +185,15 @@ fn taps_report_the_mode_the_user_cycled_to_once_agy_is_up() {
         assert_eq!(tapped_mode(name), Some(PermissionMode::Default), "{name}");
     }
     assert_eq!(tapped_mode("authenticating"), None);
+}
+
+#[test]
+fn a_tap_with_a_null_conversation_id_still_reports_its_state() {
+    let mut idle: Value = serde_json::from_str(&fixture("taps", "idle")).unwrap();
+    idle["conversation_id"] = Value::Null;
+    idle["subagents"] = json!([{ "status": null }]);
+    let events = Agy::default().map_tap(&idle.to_string()).unwrap();
+    assert!(events.contains(&AgentEvent::TurnEnded), "{events:?}");
 }
 
 #[test]

@@ -1,12 +1,12 @@
 use orch_core::{AgentEvent, ConversationId, PermissionMode, UsageSample};
-use serde::Deserialize;
+use serde::{Deserialize, Deserializer, de::DeserializeOwned};
 
 use crate::PayloadError;
 
 #[derive(Debug, Deserialize)]
 struct Tap {
     #[serde(default)]
-    conversation_id: String,
+    conversation_id: Option<String>,
     #[serde(default)]
     conversation_title: Option<String>,
     #[serde(default)]
@@ -17,15 +17,18 @@ struct Tap {
     cycle_mode: Option<String>,
     #[serde(default)]
     subagents: Option<Vec<Subagent>>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "if_it_fits")]
     model: Option<Model>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "if_it_fits")]
     context_window: Option<ContextWindow>,
 }
 
 #[derive(Debug, Deserialize)]
 struct Model {
-    id: String,
+    #[serde(default)]
+    id: Option<String>,
+    #[serde(default)]
+    display_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -35,7 +38,7 @@ struct ContextWindow {
     #[serde(default)]
     total_output_tokens: Option<u64>,
     #[serde(default)]
-    context_window_size: u64,
+    context_window_size: Option<u64>,
     #[serde(default)]
     used_percentage: Option<f64>,
 }
@@ -76,11 +79,13 @@ pub(super) fn map_tap(payload: &str) -> Result<Vec<AgentEvent>, PayloadError> {
         .conversation_title
         .filter(|title| !title.trim().is_empty())
         .map(|title| AgentEvent::TitleChanged { title });
-    let conversation =
-        (!tap.conversation_id.is_empty()).then_some(ConversationId(tap.conversation_id));
-    let usage = usage(tap.model, tap.context_window, conversation.clone());
-    let conversation = conversation.map(|id| AgentEvent::ConversationChanged { id });
+    let conversation = tap
+        .conversation_id
+        .filter(|id| !id.is_empty())
+        .map(ConversationId);
+    let usage = usage(tap.model, tap.context_window, conversation.as_ref());
     Ok(conversation
+        .map(|id| AgentEvent::ConversationChanged { id })
         .into_iter()
         .chain(state)
         .chain(mode)
@@ -92,19 +97,27 @@ pub(super) fn map_tap(payload: &str) -> Result<Vec<AgentEvent>, PayloadError> {
 fn usage(
     model: Option<Model>,
     context: Option<ContextWindow>,
-    conversation: Option<ConversationId>,
+    conversation: Option<&ConversationId>,
 ) -> Option<AgentEvent> {
-    let model = model?;
-    let context = context.filter(|context| context.context_window_size > 0)?;
+    let model = model.and_then(|model| model.display_name.or(model.id))?;
+    let context = context?;
+    let window = context.context_window_size.filter(|size| *size > 0)?;
     Some(AgentEvent::UsageSample(UsageSample {
-        conversation,
-        model: Some(model.id),
+        conversation: conversation.cloned(),
+        model: Some(model),
         context_used_percent: context.used_percentage,
-        context_window_tokens: Some(context.context_window_size),
+        context_window_tokens: Some(window),
         input_tokens: context.total_input_tokens,
         output_tokens: context.total_output_tokens,
         cost_usd: None,
         five_hour: None,
         seven_day: None,
     }))
+}
+
+fn if_it_fits<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(serde_json::from_value(value).ok())
 }

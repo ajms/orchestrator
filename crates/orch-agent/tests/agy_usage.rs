@@ -39,7 +39,7 @@ fn idle_with(change: impl FnOnce(&mut Value)) -> String {
 }
 
 #[test]
-fn a_tap_yields_the_context_gauge_the_conversations_token_totals_and_no_cost() {
+fn a_tap_yields_the_context_gauge_the_conversations_context_and_output_tokens_and_no_cost() {
     assert_eq!(
         sample(&fixture("idle")),
         UsageSample {
@@ -57,9 +57,37 @@ fn a_tap_yields_the_context_gauge_the_conversations_token_totals_and_no_cost() {
 }
 
 #[test]
-fn a_used_quota_is_not_reported_as_a_rate_limit_window() {
-    let used = sample(&fixture("quota-used"));
-    assert_eq!((used.five_hour, used.seven_day), (None, None));
+fn the_model_is_its_display_name_or_else_its_id() {
+    let renamed = idle_with(|tap| tap["model"]["display_name"] = json!("Flash"));
+    let unnamed = idle_with(|tap| tap["model"]["display_name"] = Value::Null);
+    assert_eq!(sample(&renamed).model.as_deref(), Some("Flash"));
+    assert_eq!(
+        sample(&unnamed).model.as_deref(),
+        Some("Gemini 3.8 Flash (Low)")
+    );
+}
+
+#[test]
+fn a_tap_whose_usage_does_not_fit_still_reports_its_other_events() {
+    let events = |payload: &str| -> Vec<AgentEvent> {
+        Agy::default()
+            .map_tap(payload)
+            .unwrap()
+            .into_iter()
+            .filter(|event| !matches!(event, AgentEvent::UsageSample(_)))
+            .collect()
+    };
+    let expected = events(&fixture("idle"));
+    let misfits = [
+        idle_with(|tap| tap["model"] = json!({})),
+        idle_with(|tap| tap["model"] = json!("Gemini")),
+        idle_with(|tap| tap["context_window"]["context_window_size"] = Value::Null),
+        idle_with(|tap| tap["context_window"] = json!([])),
+    ];
+    for misfit in misfits {
+        assert_eq!(events(&misfit), expected, "{misfit}");
+        assert_eq!(samples(&misfit), [], "{misfit}");
+    }
 }
 
 #[test]
