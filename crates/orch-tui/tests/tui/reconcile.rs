@@ -247,7 +247,7 @@ fn a_successful_fix_refreshes_the_report() {
 }
 
 #[test]
-fn a_missing_repo_without_sessions_is_left_out_of_the_sidebar() {
+fn a_missing_repo_without_sessions_shows_only_in_the_reconciliation_view() {
     let mut tui = Harness::new();
     tui.sessions(vec![session("webshop", "first")]);
     tui.send(Event::Daemon(FromDaemon::Reconciled {
