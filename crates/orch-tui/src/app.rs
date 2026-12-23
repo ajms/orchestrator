@@ -1199,12 +1199,7 @@ impl App {
 
     pub fn sidebar_rows(&self) -> Vec<Row<'_>> {
         let width = usize::from(self.areas().sidebar.width.saturating_sub(2));
-        self.sidebar.rows(
-            &self.sessions,
-            &self.preparing,
-            &self.reconcile_report,
-            width,
-        )
+        self.sidebar.rows(&self.sessions, &self.preparing, width)
     }
 
     pub fn sidebar_viewport(&self, rows: usize) -> Viewport {

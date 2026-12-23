@@ -247,17 +247,18 @@ fn a_successful_fix_refreshes_the_report() {
 }
 
 #[test]
-fn a_missing_repo_without_sessions_still_shows_in_the_sidebar() {
+fn a_missing_repo_without_sessions_shows_only_in_the_reconciliation_view() {
     let mut tui = Harness::new();
     tui.sessions(vec![session("webshop", "first")]);
     tui.send(Event::Daemon(FromDaemon::Reconciled {
         report: Box::new(report()),
     }));
-    assert!(
-        tui.sidebar_lines()
-            .join("\n")
-            .contains("vanished (missing)")
-    );
+    assert!(!tui.sidebar_lines().join("\n").contains("vanished"));
+    tui.daemon().script_reply(Ok(Reply::Reconciled {
+        report: Box::new(report()),
+    }));
+    tui.command("reconcile");
+    assert!(tui.screen().contains("vanished (missing)"));
 }
 
 #[test]

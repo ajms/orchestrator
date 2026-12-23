@@ -2,9 +2,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use orch_core::SessionId;
-use orch_protocol::{
-    PrChecksView, PrReviewView, ReconcileReport, SessionView, SubagentStateView, SubagentView,
-};
+use orch_protocol::{PrChecksView, PrReviewView, SessionView, SubagentStateView, SubagentView};
 
 use crate::preparing::{Preparing, PreparingId};
 use crate::sessions::{Sessions, needs_input};
@@ -69,7 +67,6 @@ pub(crate) enum Row<'a> {
         missing: bool,
         folded: Option<Folded>,
     },
-    MissingRepo(&'a Path),
     Session(&'a SessionView),
     Flags(&'a SessionView, Vec<Flag>),
     Subagent(&'a SessionView, &'a SubagentView),
@@ -80,7 +77,7 @@ pub(crate) enum Row<'a> {
 impl Row<'_> {
     pub fn stop(&self) -> Option<Stop> {
         match self {
-            Row::Blank | Row::MissingRepo(_) => None,
+            Row::Blank => None,
             Row::Preparing(preparing) => Some(Stop::Preparing(preparing.id)),
             Row::Heading { repo, .. } => Some(Stop::Heading(repo.to_path_buf())),
             Row::Session(view) | Row::Flags(view, _) => Some(Stop::Session(view.id.clone())),
@@ -280,7 +277,6 @@ impl SidebarView {
         &self,
         sessions: &'a Sessions,
         preparing: &'a [Preparing],
-        report: &'a ReconcileReport,
         width: usize,
     ) -> Vec<Row<'a>> {
         let mut rows = Vec::new();
@@ -314,15 +310,6 @@ impl SidebarView {
                         .filter(|preparing| preparing.is_in(repo))
                         .map(Row::Preparing),
                 );
-            }
-        }
-        let listed = sessions.repos();
-        for report in &report.repos {
-            if report.missing && !listed.contains(&report.repo.as_path()) {
-                if !rows.is_empty() {
-                    rows.push(Row::Blank);
-                }
-                rows.push(Row::MissingRepo(&report.repo));
             }
         }
         rows
