@@ -39,7 +39,6 @@ fn line(app: &App, row: &Row, width: usize) -> Line<'static> {
     let selected = row.stop().is_some_and(|stop| app.cursor() == Some(stop));
     match row {
         Row::Blank => Line::default(),
-        Row::MissingRepo(repo) => heading(repo, true),
         Row::Heading {
             repo,
             missing,
